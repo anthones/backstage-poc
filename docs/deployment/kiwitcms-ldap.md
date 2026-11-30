@@ -5,6 +5,9 @@ from the first build. Use its complete commands for a fresh install or its
 existing-installation cutover note. This replaces the earlier optional LDAP
 configuration that kept a local password recovery account.
 
+If NetOps has supplied LAM access but the connection/schema values are unknown,
+start with the [LDAP discovery and handoff worksheet](ldap-discovery-and-netops-handoff.md).
+
 | VPS file | Change |
 | --- | --- |
 | `/srv/kiwitcms/ldap/Dockerfile.ldap` | Install the pinned LDAP packages on the reviewed Kiwi base; copy the guard module and company-login template |

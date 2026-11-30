@@ -29,6 +29,8 @@ The worked directory is **Active Directory over LDAPS**. Get the real values
 from NetOps before publishing Kiwi. OpenLDAP/StartTLS requires corresponding
 username, schema and TLS changes in the settings template; do not copy the AD
 formatter unchanged.
+Use the [LAM discovery and NetOps handoff worksheet](ldap-discovery-and-netops-handoff.md)
+to collect those values; the LAM hostname alone is insufficient.
 
 | File on the VPS | Required change |
 | --- | --- |

@@ -8,8 +8,8 @@ import re
 
 from django.http import HttpResponseNotFound
 from django_python3_ldap.auth import LDAPBackend
-from django_python3_ldap.utils import format_search_filters
 from guardian.backends import ObjectPermissionBackend
+from ldap3.utils.conv import escape_filter_chars
 
 
 class LDAPOnlyBackend(LDAPBackend):
@@ -35,8 +35,16 @@ class ObjectPermissionsOnlyBackend(ObjectPermissionBackend):
 
 
 def eligible_filters(ldap_fields):
-    """AND the normal escaped username filter with NetOps' approved filter."""
-    return [*format_search_filters(ldap_fields), os.environ["LDAP_REQUIRED_FILTER"]]
+    """AND exact, escaped lookup values with NetOps' approved LDAP predicate.
+
+    Attribute names come from the trusted LDAP field mapping, not user input.
+    The required filter is an administrator-managed LDAP expression.
+    """
+    filters = [
+        f"({attribute}={escape_filter_chars(str(value))})"
+        for attribute, value in ldap_fields.items()
+    ]
+    return [*filters, os.environ["LDAP_REQUIRED_FILTER"]]
 
 
 _LOCAL_ACCOUNT_PATHS = (

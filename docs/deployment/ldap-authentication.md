@@ -62,6 +62,9 @@ unless a browser or another machine is explicitly identified.
 
 ## 1. Details to obtain from NetOps
 
+If you have LAM access, use the [directory discovery worksheet](ldap-discovery-and-netops-handoff.md)
+to collect server/schema details before choosing an identity-provider path.
+
 This is the handoff checklist for NetOps' forthcoming guide. Keep passwords and
 client secrets in the agreed secret channel, outside tickets and Git.
 
