@@ -133,7 +133,7 @@ To add Kiwi TCMS as the second application on that server, use the
 [Kiwi TCMS deployment guide](docs/deployment/deploy_debian.md). It reuses the
 completed Backstage server setup and Caddy proxy.
 The Kiwi guide now requires LDAP-only sign-in with no SMTP or email activation;
-the [short LDAP reference](docs/deployment/kiwitcms-ldap.md) lists the exact files
+the [OpenLDAP configuration runbook](docs/deployment/kiwitcms-ldap.md) lists the exact files
 and settings involved.
 Use the [LDAP discovery and NetOps worksheet](docs/deployment/ldap-discovery-and-netops-handoff.md)
 to record the connection and schema details obtained from LDAP Account Manager.

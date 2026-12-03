@@ -5,11 +5,28 @@ while Django settings are still loading.
 """
 import os
 import re
+from string import Formatter
 
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponseNotFound
 from django_python3_ldap.auth import LDAPBackend
 from guardian.backends import ObjectPermissionBackend
 from ldap3.utils.conv import escape_filter_chars
+from ldap3.utils.dn import escape_rdn
+
+
+def format_username(model_fields):
+    """Build a user DN from the confirmed OpenLDAP RDN and parent DN.
+
+    The template is operator configuration, never supplied by the login form.
+    DN escaping differs from LDAP search-filter escaping.
+    """
+    template = os.environ["LDAP_USER_DN_TEMPLATE"]
+    fields = [(name, spec, conversion) for _, name, spec, conversion
+              in Formatter().parse(template) if name is not None]
+    if fields != [("username", "", None)]:
+        raise ImproperlyConfigured("LDAP_USER_DN_TEMPLATE needs exactly one plain {username} placeholder")
+    return template.format(username=escape_rdn(str(model_fields["username"])))
 
 
 class LDAPOnlyBackend(LDAPBackend):

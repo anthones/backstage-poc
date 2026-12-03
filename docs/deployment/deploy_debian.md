@@ -20,24 +20,25 @@ continues to apply to Backstage; it does not automatically sign users into Kiwi.
 Commands run in **Bash as `deploy` on the VPS**, using sudo where shown, unless
 marked **workstation**. Replace example domains, source URL and reviewed commit
 before executing. Stop and investigate a failed command before continuing.
-The guide and upstream behavior were reviewed on **28 November 2026**; these
+The guide and upstream behavior were reviewed on **3 December 2026**; these
 Kiwi deployment commands have not been exercised against your running VPS.
 
 ### Exact files and values to change
 
-The worked directory is **Active Directory over LDAPS**. Get the real values
-from NetOps before publishing Kiwi. OpenLDAP/StartTLS requires corresponding
-username, schema and TLS changes in the settings template; do not copy the AD
-formatter unchanged.
+The worked directory is **OpenLDAP over LDAPS**, with `inetOrgPerson` users.
+The base supplied by the operator is `dc=ntp,dc=local`. The real endpoint port,
+regular-user DN layout, login attribute and eligibility policy still need
+confirmation. Follow the [OpenLDAP correction and verification runbook](kiwitcms-ldap.md)
+for an existing installation, including self-signed certificate trust.
 Use the [LAM discovery and NetOps handoff worksheet](ldap-discovery-and-netops-handoff.md)
 to collect those values; the LAM hostname alone is insufficient.
 
 | File on the VPS | Required change |
 | --- | --- |
-| `/srv/kiwitcms/.env` | Set `KIWI_FQDN`, `LDAP_URL`, `LDAP_SEARCH_BASE`, `LDAP_DOMAIN`, and NetOps-approved `LDAP_REQUIRED_FILTER`; select the final LDAP-enabled `KIWI_IMAGE` |
+| `/srv/kiwitcms/.env` | Set `KIWI_FQDN`, `LDAP_URL`, `LDAP_SEARCH_BASE`, `LDAP_USER_DN_TEMPLATE`, and NetOps-approved `LDAP_REQUIRED_FILTER`; select the final LDAP-enabled `KIWI_IMAGE` |
 | `/srv/kiwitcms/compose.yaml` | Pass all four `LDAP_*` values to web and mount `ldap-ca.pem`; remove any old `SMTP_PASSWORD`/mail environment entries |
 | `/srv/kiwitcms/local_settings.py` | Use the supplied LDAP-only settings: two custom backend paths, no stock `ModelBackend` login, dummy mail backend, blocked local account flows, and custom login template |
-| `/srv/kiwitcms/ldap/kiwi_ldap_only.py` | Copy the supplied backend/middleware code into the image; guards synchronous/asynchronous inactive logins and preserves global/Guardian permissions |
+| `/srv/kiwitcms/ldap/tcms/kiwi_auth/ldap.py` | Copy the supplied backend/middleware code into the image; guards synchronous/asynchronous inactive logins and preserves global/Guardian permissions |
 | `/srv/kiwitcms/ldap/Dockerfile.ldap` | Build the pinned LDAP packages and custom code on each reviewed Kiwi base image |
 | `/srv/kiwitcms/ldap/templates/registration/custom_login.html` | Company-directory login form without registration or password-reset links; copied into the image |
 | `/srv/kiwitcms/ldap-ca.pem` | Install the verified directory CA chain; this is separate from Caddy's public/upstream certificates |
@@ -45,8 +46,8 @@ to collect those values; the LAM hostname alone is insufficient.
 
 The actual source templates are in
 [`examples/kiwitcms-ldap/`](examples/kiwitcms-ldap/). `AUTHENTICATION_BACKENDS`
-must be exactly `kiwi_ldap_only.LDAPOnlyBackend` and
-`kiwi_ldap_only.ObjectPermissionsOnlyBackend`. The LDAP backend inherits model
+must be exactly `tcms.kiwi_auth.ldap.LDAPOnlyBackend` and
+`tcms.kiwi_auth.ldap.ObjectPermissionsOnlyBackend`. The LDAP backend inherits model
 permission methods, so removing stock `django.contrib.auth.backends.ModelBackend`
 from the list disables local password login without removing those permissions.
 The second backend supplies Guardian object permissions and never authenticates.
@@ -165,7 +166,8 @@ sudo docker build --pull --target kiwitcms \
   -t "$BASE_IMAGE" .
 KIWI_GUIDE_FILES=/srv/acmesecure/repo/docs/deployment/examples/kiwitcms-ldap
 install -d -m 0755 /srv/kiwitcms/ldap
-cp "$KIWI_GUIDE_FILES/Dockerfile.ldap" "$KIWI_GUIDE_FILES/kiwi_ldap_only.py" /srv/kiwitcms/ldap/
+cp "$KIWI_GUIDE_FILES/Dockerfile.ldap" /srv/kiwitcms/ldap/
+cp -R "$KIWI_GUIDE_FILES/tcms" /srv/kiwitcms/ldap/
 cp -R "$KIWI_GUIDE_FILES/templates" /srv/kiwitcms/ldap/
 sudo docker build --build-arg "KIWI_BASE=$BASE_IMAGE" \
   -f /srv/kiwitcms/ldap/Dockerfile.ldap -t "$KIWI_IMAGE" /srv/kiwitcms/ldap
@@ -176,8 +178,8 @@ printf '%s\n' "$KIWI_IMAGE" > /srv/kiwitcms/candidate-image.txt
 Deploy the **final derived image**, not `local/kiwitcms-base`. The LDAP context
 contains only its code/templates; no `.env`, private keys or uploads. The
 Dockerfile pins `django-python3-ldap==0.16.1`, `ldap3==2.9.1` and
-`pyasn1==0.6.5`, installs the guard module under `/Kiwi`, and sets
-`PYTHONPATH=/Kiwi` so management commands and uWSGI use the same code. Verify
+`pyasn1==0.6.5`, installs the guard module as `tcms/kiwi_auth/ldap.py` inside Kiwi's installed
+Python package. Management commands and uWSGI use the same full import paths. Verify
 package compatibility with the selected Kiwi Python/Django versions through
 the application checks below. Do not install packages into a running container.
 
@@ -218,10 +220,10 @@ KIWI_FQDN=tcms.example.com
 KIWI_DB_PASSWORD=$(openssl rand -hex 32)
 MARIADB_ROOT_PASSWORD=$(openssl rand -hex 32)
 KIWI_SECRET_KEY=$(openssl rand -hex 48)
-LDAP_URL=ldaps://dc.company.example:636
-LDAP_SEARCH_BASE=OU=People,DC=company,DC=example
-LDAP_DOMAIN=company.example
-LDAP_REQUIRED_FILTER='(&(memberOf=CN=KiwiUsers,OU=Groups,DC=company,DC=example)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))'
+LDAP_URL=ldaps://server.name:636
+LDAP_SEARCH_BASE=dc=ntp,dc=local
+LDAP_USER_DN_TEMPLATE='uid={username},ou=people,dc=ntp,dc=local'
+LDAP_REQUIRED_FILTER='(uid=REPLACE_WITH_APPROVED_PILOT_UID)'
 EOF
 set +o noclobber
 chmod 0600 .env
@@ -234,10 +236,14 @@ MariaDB volume. Resolved Compose configuration can expose secrets; use
 `config --quiet` and keep `.env` out of Git and issue reports.
 
 Replace **all four LDAP values** with NetOps' actual settings using `nano .env`.
-The example filter restricts direct AD group membership and excludes disabled
-accounts; nested groups or a different schema need NetOps' corresponding
-predicate. An eligible user binds with their directory password and must be
-able to read their own profile. End-user passwords do not belong in `.env`.
+The DN template is an example, not a discovered user DN: confirm the RDN and
+parent OU from a real entry. `uid` is also an assumed login attribute; change
+`LDAP_AUTH_USER_FIELDS["username"]` in `local_settings.py` if needed. The
+placeholder filter denies access until replaced with an approved pilot UID.
+Do not carry over AD's `userAccountControl` rule or assume OpenLDAP has
+`memberOf`. NetOps must define any group restrictions and account-lock policy;
+see the [runbook](kiwitcms-ldap.md). Users bind as themselves and must read
+their own profile. End-user passwords do not belong in `.env`.
 Allow container/VPN egress to the approved LDAPS endpoint; public inbound rules
 are unchanged. `mail` is profile metadata, not an activation requirement.
 
@@ -262,15 +268,15 @@ Review `local_settings.py` before starting. Its effective policy includes:
 REGISTRATION_ENABLED = False
 AUTO_APPROVE_NEW_USERS = False
 AUTHENTICATION_BACKENDS = [
-    "kiwi_ldap_only.LDAPOnlyBackend",
-    "kiwi_ldap_only.ObjectPermissionsOnlyBackend",
+    "tcms.kiwi_auth.ldap.LDAPOnlyBackend",
+    "tcms.kiwi_auth.ldap.ObjectPermissionsOnlyBackend",
 ]
 EMAIL_BACKEND = "django.core.mail.backends.dummy.EmailBackend"
 EMAIL_HOST = EMAIL_HOST_USER = EMAIL_HOST_PASSWORD = ""
 SERVER_EMAIL = DEFAULT_FROM_EMAIL = ""
 ```
 
-The full file also configures strict LDAPS certificate validation, AD username
+The full file also configures strict LDAPS certificate validation, OpenLDAP DN/`uid`
 mapping, the required eligibility filter, middleware blocking local account
 flows, a company-login template, and console logging instead of mail-to-admin
 handlers. **Do not append the stock `ModelBackend`**: doing so restores local
@@ -336,7 +342,7 @@ services:
       KIWI_FQDN: ${KIWI_FQDN:?Set KIWI_FQDN}
       LDAP_URL: ${LDAP_URL:?Set LDAP_URL}
       LDAP_SEARCH_BASE: ${LDAP_SEARCH_BASE:?Set LDAP_SEARCH_BASE}
-      LDAP_DOMAIN: ${LDAP_DOMAIN:?Set LDAP_DOMAIN}
+      LDAP_USER_DN_TEMPLATE: ${LDAP_USER_DN_TEMPLATE:?Set LDAP_USER_DN_TEMPLATE}
       LDAP_REQUIRED_FILTER: ${LDAP_REQUIRED_FILTER:?Set LDAP_REQUIRED_FILTER}
     cap_drop: [ALL]
     mem_limit: 1g
@@ -421,13 +427,18 @@ later software releases use the normal `upgrade` procedure.
 Provision the first administrator by authenticating a real, eligible directory
 user through the configured LDAP backend, then granting that Kiwi profile the
 initial admin flags. The password is prompted, not embedded in shell history
-or the command line. Choose an authorized administrator, not an arbitrary pilot:
+or the command line. Complete the [container TLS and user-bind checks](kiwitcms-ldap.md#4-test-inside-the-kiwi-container) first.
+Choose an authorized personal `inetOrgPerson` account, not the OpenLDAP
+`cn=admin,dc=ntp,dc=local` root DN; that root DN may not have a searchable user
+profile or `uid`:
 
 ```bash
 sudo /usr/local/sbin/kiwi-compose run --rm --no-deps web /Kiwi/manage.py shell -c '
 from getpass import getpass
 from django.contrib.auth import authenticate
-username = input("Approved LDAP administrator username: ")
+from django.contrib.auth import get_backends
+get_backends()  # Resolve configured module paths before prompting for secrets.
+username = input("Approved personal LDAP uid (not cn=admin): ").strip()
 user = authenticate(username=username, password=getpass("Directory password: "))
 if user is None:
     raise SystemExit("LDAP sign-in failed or the Kiwi profile is inactive; no promotion performed")
@@ -561,7 +572,9 @@ Users sign in with their directory username and password. The LDAP backend
 creates their local Kiwi profile on first successful sign-in and updates mapped
 profile fields on later logins. It does not use email activation and does not
 wait for `AUTO_APPROVE_NEW_USERS`. Eligibility is enforced by the directory base
-and `LDAP_REQUIRED_FILTER`; use NetOps' approved group/disabled-account filter.
+and `LDAP_REQUIRED_FILTER`; use NetOps' approved eligibility predicate. OpenLDAP
+lock/expiry behavior must be verified against its actual ACL/password policy;
+there is no universal AD-style disabled-account attribute.
 
 Assign Kiwi roles to those existing LDAP-created profiles. `Tester` membership,
 admin-site staff access, and superuser status are separate permission choices;
@@ -594,7 +607,7 @@ Verify the effective configuration inside the serving container:
 sudo /usr/local/sbin/kiwi-compose exec web /Kiwi/manage.py shell -c '
 from django.conf import settings
 from django.contrib.auth import get_backends
-expected = ["kiwi_ldap_only.LDAPOnlyBackend", "kiwi_ldap_only.ObjectPermissionsOnlyBackend"]
+expected = ["tcms.kiwi_auth.ldap.LDAPOnlyBackend", "tcms.kiwi_auth.ldap.ObjectPermissionsOnlyBackend"]
 assert list(settings.AUTHENTICATION_BACKENDS) == expected
 assert settings.EMAIL_BACKEND == "django.core.mail.backends.dummy.EmailBackend"
 assert settings.REGISTRATION_ENABLED is False
@@ -992,7 +1005,7 @@ the live key/cert with an untested pair or assume ACME renews them.
 | DB authentication fails after env edit | Credentials already stored in MariaDB; env editing does not rotate them |
 | Build/web killed or restarted | Host RAM/disk, configured limits, kernel OOM events and competing Backstage workload |
 | Backup/cleanup timer fails | Journal, running containers, shared lock conflict, repository access and latest successful snapshot |
-| All new logins fail | NetOps LDAPS routing/DNS/CA, AD UPN domain, eligible-user filter and the user's local `is_active`; there is intentionally no local password fallback |
+| All new logins fail | NetOps LDAPS routing/DNS/CA, actual user DN template/uid mapping, eligible-user filter and the user's local `is_active`; there is intentionally no local password fallback |
 | User is asked to activate by email | Wrong image/settings or legacy account flow: verify the dummy email backend and account-flow middleware; do not configure SMTP to work around it |
 
 Docker health status alone does not restart an unhealthy but running process.

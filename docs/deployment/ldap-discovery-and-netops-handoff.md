@@ -5,6 +5,16 @@ Account Manager (LAM). It supplies the inputs for the
 [LDAP-only Kiwi deployment](deploy_debian.md) and, separately, the
 [Backstage identity integration](ldap-authentication.md).
 
+Confirmed by the operator on 3 December 2026: the directory is **OpenLDAP,
+without Samba4**, uses self-signed certificate chains, and an LDAPS search from
+the VPS with verification bypassed returned `inetOrgPerson` entries under
+`dc=ntp,dc=local`, using discovery bind DN `cn=admin,dc=ntp,dc=local`.
+The shared hostname/port are treated as redacted; `99999` cannot be a real TCP port.
+Regular-user DN/username attributes, verified CA trust, container connectivity,
+own-profile ACLs, eligibility and lock policy remain unconfirmed. See the
+[Kiwi OpenLDAP runbook](kiwitcms-ldap.md); the bypassed search is not a successful
+application login or a certificate validation test.
+
 ## What a hostname can tell you
 
 **The LAM hostname alone is insufficient to configure either application.**
@@ -60,10 +70,11 @@ with NetOps first. A profile may use an address local to the LAM server, such as
 | `sAMAccountName`, `userPrincipalName`, AD user object classes | AD or Samba AD is a candidate; confirm product and UPN bind domain |
 | `uid`, `inetOrgPerson`, possibly `posixAccount` | LDAP-style user schema; do not apply the AD UPN formatter without checking |
 | User has `memberOf` | A user-entry membership filter may be usable; confirm direct/nested membership semantics |
-| Group has `memberUid`, but user has no `memberOf` | The current AD `memberOf` filter is unsuitable; a group lookup or an approved directory-side membership mechanism is needed |
+| Group has `memberUid`, but user has no `memberOf` | A user-entry `memberOf` filter is unsuitable; a group lookup or an approved directory-side membership mechanism is needed |
 
 A DN's shape alone does not prove the directory product. The current Kiwi
-templates are an **AD-over-LDAPS example**, not automatic directory detection.
+templates explicitly target **OpenLDAP over LDAPS**, based on the operator's
+confirmation; they do not perform automatic directory detection.
 The username formatter, attribute mapping, TLS mode and eligibility filter may
 all need adjustment after this inspection.
 
@@ -129,15 +140,15 @@ Record a secret-manager reference when a secret is needed.
 | Field | Confirmed value | Source / owner |
 | --- | --- | --- |
 | Self-hosted LAM HTTPS URL | TBD | NetOps |
-| Directory product/version | TBD | NetOps / server metadata |
+| Directory product/version | OpenLDAP, no Samba4; version TBD | Operator / NetOps |
 | Application-reachable LDAP endpoint | TBD | NetOps |
-| LDAPS or mandatory StartTLS | TBD | NetOps |
+| LDAPS or mandatory StartTLS | LDAPS used successfully with certificate verification bypassed | Operator's VPS search |
 | Required VPN, DNS and firewall route | TBD | NetOps |
-| User search base | TBD | LAM profile + NetOps |
-| Pilot DN and object classes | TBD; sanitized | LAM user/tree view |
+| User search base | `dc=ntp,dc=local`; narrower production scope TBD | Operator's VPS search / NetOps |
+| Pilot DN and object classes | `inetOrgPerson`; personal DN TBD | Operator's search / LAM user view |
 | Login username attribute | TBD | User attributes + NetOps |
 | Exact user-bind format | TBD | NetOps |
-| AD UPN domain, if applicable | TBD | NetOps; may differ from DNS domain |
+| AD UPN domain, if applicable | Not applicable to this OpenLDAP deployment | Operator |
 | Application access-group DN | TBD | NetOps / application owner |
 | Group membership attribute | TBD | LAM group/tree view |
 | User `memberOf` available? | TBD | LAM user/tree view |
@@ -145,7 +156,7 @@ Record a secret-manager reference when a secret is needed.
 | Approved disabled/eligible-user filter | TBD | NetOps |
 | Can users read their own profile? | TBD | NetOps + bind test |
 | Dedicated read-only reader needed? | TBD; secret reference only | NetOps |
-| Trusted CA certificate location/fingerprint | TBD | NetOps |
+| Trusted CA certificate location/fingerprint | Self-signed chain; verified certificate/fingerprint TBD | Operator / NetOps |
 | Existing OIDC issuer, if any | TBD | Identity owner; for Backstage |
 | Host/container connectivity tested | TBD | VPS operator |
 | Pilot sign-in, denial and offboarding checked | TBD | VPS operator + NetOps |
@@ -162,12 +173,13 @@ Record a secret-manager reference when a secret is needed.
 
 ## Apply confirmed values
 
-For Kiwi, map the approved endpoint/base/domain/filter to `LDAP_URL`,
-`LDAP_SEARCH_BASE`, `LDAP_DOMAIN`, and `LDAP_REQUIRED_FILTER` in
+For Kiwi, map the approved endpoint/base/user-DN template/filter to `LDAP_URL`,
+`LDAP_SEARCH_BASE`, `LDAP_USER_DN_TEMPLATE`, and `LDAP_REQUIRED_FILTER` in
 `/srv/kiwitcms/.env`, and pass them into the web container as described in the
 [deployment guide](deploy_debian.md#exact-files-and-values-to-change).
-`LDAP_DOMAIN` and the current UPN formatter apply to its AD example; a different
-schema can require code/settings changes, not just different environment values.
+The current example uses `inetOrgPerson`, `uid`, and an explicitly confirmed
+user-DN template. `uid` and the example parent OU are not yet discovered facts.
+The helper's package path is `tcms.kiwi_auth.ldap`; remove the old AD UPN formatter.
 Keep the established LDAP-only/no-SMTP/no-email-activation policy.
 
 For Backstage, use the confirmed directory through an existing OIDC identity

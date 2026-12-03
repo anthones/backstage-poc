@@ -29,11 +29,11 @@ LOGGING = {
 
 INSTALLED_APPS = [*kiwi_defaults.INSTALLED_APPS, "django_python3_ldap"]
 AUTHENTICATION_BACKENDS = [
-    "kiwi_ldap_only.LDAPOnlyBackend",
-    "kiwi_ldap_only.ObjectPermissionsOnlyBackend",
+    "tcms.kiwi_auth.ldap.LDAPOnlyBackend",
+    "tcms.kiwi_auth.ldap.ObjectPermissionsOnlyBackend",
 ]
 MIDDLEWARE = [
-    "kiwi_ldap_only.BlockLocalAccountFlowsMiddleware",
+    "tcms.kiwi_auth.ldap.BlockLocalAccountFlowsMiddleware",
     *kiwi_defaults.MIDDLEWARE,
 ]
 TEMPLATES = deepcopy(kiwi_defaults.TEMPLATES)
@@ -48,12 +48,11 @@ LDAP_AUTH_CONNECT_ARGS = {
 LDAP_AUTH_CONNECT_TIMEOUT = 5
 LDAP_AUTH_RECEIVE_TIMEOUT = 10
 LDAP_AUTH_SEARCH_BASE = os.environ["LDAP_SEARCH_BASE"]
-LDAP_AUTH_OBJECT_CLASS = "user"
-LDAP_AUTH_FORMAT_USERNAME = "django_python3_ldap.utils.format_username_active_directory_principal"
-LDAP_AUTH_ACTIVE_DIRECTORY_DOMAIN = os.environ["LDAP_DOMAIN"]
-LDAP_AUTH_FORMAT_SEARCH_FILTERS = "kiwi_ldap_only.eligible_filters"
+LDAP_AUTH_OBJECT_CLASS = "inetOrgPerson"
+LDAP_AUTH_FORMAT_USERNAME = "tcms.kiwi_auth.ldap.format_username"
+LDAP_AUTH_FORMAT_SEARCH_FILTERS = "tcms.kiwi_auth.ldap.eligible_filters"
 LDAP_AUTH_USER_FIELDS = {
-    "username": "sAMAccountName",
+    "username": "uid",  # Confirm this attribute on a real user entry.
     "first_name": "givenName",
     "last_name": "sn",
     "email": "mail",  # Profile metadata only; never an activation prerequisite.
