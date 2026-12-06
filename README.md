@@ -129,6 +129,10 @@ After deployment, follow the [LDAP authentication guide](docs/deployment/ldap-au
 to replace Guest with corporate sign-in, either through an existing identity
 provider or a new Keycloak connection to LDAP/AD.
 
+For the confirmed 4 GB VPS and OpenLDAP setup, continue with the
+[Backstage LDAP resume guide](docs/deployment/backstage-openldap-resume.md),
+starting after the already-created Keycloak database and role.
+
 To add Kiwi TCMS as the second application on that server, use the
 [Kiwi TCMS deployment guide](docs/deployment/deploy_debian.md). It reuses the
 completed Backstage server setup and Caddy proxy.

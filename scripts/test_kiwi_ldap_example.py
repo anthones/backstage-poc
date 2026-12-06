@@ -23,6 +23,7 @@ WORK = tempfile.TemporaryDirectory(prefix='kiwi-ldap-test-')
 atexit.register(WORK.cleanup)
 os.environ.update(KIWI_FQDN='tcms.example.test', LDAP_URL='ldaps://ldap.example.test:636',
                   LDAP_SEARCH_BASE='dc=ntp,dc=local',
+                  # A stale template must not override the discovered CN DN.
                   LDAP_USER_DN_TEMPLATE='uid={username},ou=people,dc=ntp,dc=local',
                   LDAP_REQUIRED_FILTER='(description=kiwi-approved)')
 for name, location in [('tcms', EXAMPLE / 'tcms'), ('tcms.kiwi_auth', EXAMPLE / 'tcms/kiwi_auth'),
@@ -49,9 +50,8 @@ from django.core.management import call_command
 from django.contrib.auth import authenticate, aauthenticate, get_user_model, get_backends
 from django.utils.module_loading import import_string
 import ldap3
-from ldap3.utils.dn import escape_rdn
 RealConnection = ldap3.Connection
-DN = 'uid=alice,ou=people,dc=ntp,dc=local'
+DN = 'cn=AliceExample,ou=users,dc=ntp,dc=local'
 
 
 def directory(pool, **kwargs):
@@ -82,17 +82,50 @@ class LDAPExampleTests(unittest.TestCase):
         self.assertEqual(settings.EMAIL_BACKEND, 'django.core.mail.backends.dummy.EmailBackend')
 
     def test_dn_and_filter_escape(self):
-        username = 'alice,cn=admin'
-        self.assertEqual(self.module.format_username({'username': username}),
-                         f'uid={escape_rdn(username)},ou=people,dc=ntp,dc=local')
         self.assertEqual(self.module.eligible_filters({'uid': '*)(uid=*)'}),
                          [r'(uid=\2a\29\28uid=\2a\29)', '(description=kiwi-approved)'])
         from django.core.exceptions import ImproperlyConfigured
-        for invalid in ('uid=constant,dc=example', 'uid={username!r},dc=example',
-                        'uid={username},cn={other},dc=example'):
-            with patch.dict(os.environ, LDAP_USER_DN_TEMPLATE=invalid):
-                with self.assertRaises(ImproperlyConfigured):
-                    self.module.format_username({'username': 'alice'})
+        with patch.dict(os.environ, LDAP_REQUIRED_FILTER='(uid={username})'):
+            with self.assertRaises(ImproperlyConfigured):
+                self.module.eligible_filters({'uid': 'alice'})
+
+    @patch('django_python3_ldap.ldap.ldap3.Connection', side_effect=directory)
+    def test_discovery_uses_actual_dn(self, factory):
+        self.assertEqual(self.module.format_username({'username': 'alice'}), DN)
+        self.assertIsNone(factory.call_args.kwargs['user'])
+        self.assertIsNone(factory.call_args.kwargs['password'])
+        from django.core.exceptions import PermissionDenied
+        for username in ('missing', 'alice*)(uid=*)'):
+            with self.assertRaises(PermissionDenied):
+                self.module.format_username({'username': username})
+
+    def test_duplicate_uids_and_search_errors_denied(self):
+        def ambiguous(pool, **kwargs):
+            conn = directory(pool, **kwargs)
+            conn.strategy.add_entry('cn=AnotherAlice,ou=users,dc=ntp,dc=local', {
+                'objectClass': ['inetOrgPerson'], 'uid': 'alice', 'sn': 'Another',
+                'description': 'kiwi-approved', 'userPassword': 'other-password',
+            })
+            return conn
+        with patch('django_python3_ldap.ldap.ldap3.Connection', side_effect=ambiguous):
+            self.assertIsNone(authenticate(username='alice', password='secret'))
+
+        def broken_search(pool, **kwargs):
+            from ldap3.core.exceptions import LDAPSocketReceiveError
+            conn = directory(pool, **kwargs)
+            def fail(*args, **kwargs):
+                raise LDAPSocketReceiveError('Simulated connection loss')
+            conn.search = fail
+            return conn
+        with patch('django_python3_ldap.ldap.ldap3.Connection', side_effect=broken_search):
+            self.assertIsNone(authenticate(username='alice', password='secret'))
+
+    def test_reader_settings_rejected_without_recursion(self):
+        from django.core.exceptions import ImproperlyConfigured
+        from django.test import override_settings
+        with override_settings(LDAP_AUTH_CONNECTION_USERNAME='reader'):
+            with self.assertRaises(ImproperlyConfigured):
+                self.module.format_username({'username': 'alice'})
 
     def test_global_and_object_permissions_preserved(self):
         from django.contrib.auth.models import Permission
@@ -109,6 +142,7 @@ class LDAPExampleTests(unittest.TestCase):
     def test_bind_search_provision_and_denials(self, factory):
         user = authenticate(username='alice', password='secret')
         self.assertIsNotNone(user)
+        self.assertIsNone(factory.call_args_list[0].kwargs['user'])
         self.assertEqual(factory.call_args.kwargs['user'], DN)
         self.assertFalse(user.has_usable_password())
         self.assertTrue(user.is_active)
