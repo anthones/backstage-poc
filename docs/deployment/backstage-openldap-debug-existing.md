@@ -181,7 +181,121 @@ If DNS succeeds and the next error is certificate validation, that is progress
 to the next layer; it is not a reason to set `NODE_TLS_REJECT_UNAUTHORIZED=0`.
 A 403 is the existing `/sso` Caddy allowlist, not a DNS failure.
 
-## 5. Material changes introduced after a5e7e99
+## 5. Next checkpoint: UNABLE_TO_GET_ISSUER_CERT_LOCALLY
+
+The subsequent browser report shows HTTP 500 from OIDC start with
+`unable to get local issuer certificate` / `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`.
+The failing connection has moved past hostname resolution to HTTPS certificate
+validation in the backend. This does not yet establish LDAP bind success or
+the exact defect in the certificate chain. A browser certificate exception
+does not configure Node's trust store.
+
+For the non-correctable legacy CA, use the existing Keycloak service's Docker
+DNS name, `keycloak`, for private OIDC traffic. The newer general guide uses
+the explicit alias `poc-sso`; no new alias is needed here if the existing
+service name resolves on the shared network. Keep this HTTP hop on the same
+VPS's private Docker network. Public browser URLs and the issuer remain HTTPS.
+[Keycloak private backchannel support](https://www.keycloak.org/server/hostname#_utilizing_an_internal_url_for_communication_among_clients).
+
+First test the internal route **before changing anything**:
+
+```bash
+sudo /usr/local/sbin/acme-compose exec -T backstage node -e '
+(async () => {
+  const response = await fetch("http://keycloak:8080/sso/realms/acmesecure/.well-known/openid-configuration", {
+    redirect: "manual", signal: AbortSignal.timeout(10000),
+  });
+  console.log("Private discovery HTTP:", response.status);
+  if (!response.ok) throw new Error("Private discovery did not return HTTP 200");
+  const m = await response.json();
+  console.log({issuer:m.issuer, authorization_endpoint:m.authorization_endpoint,
+    token_endpoint:m.token_endpoint, userinfo_endpoint:m.userinfo_endpoint, jwks_uri:m.jwks_uri});
+})().catch(error => { console.error(error.message, error.cause?.message ?? ""); process.exitCode = 1; });
+'
+```
+
+If this fails, stop and collect its output. `ENOTFOUND keycloak` means the
+shared network/service alias needs inspection. Connection refusal means the
+listener/startup needs inspection. HTTP 403 may mean the realm requires HTTPS
+for private requests too; inspect the realm policy deliberately rather than
+setting it to `none`. Do not point the active backend at an unverified route.
+
+After private discovery returns HTTP 200, keep a local copy of the existing
+identity Compose file and edit just the indicated environment setting:
+
+```bash
+sudo cp -p -n /srv/acme-identity/compose.yaml /srv/acme-identity/compose.yaml.before-private-oidc
+sudo nano /srv/acme-identity/compose.yaml
+```
+
+Under the existing `services.keycloak.environment`, add:
+
+```yaml
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: 'true'
+```
+
+Preserve `KC_HOSTNAME` as the full public HTTPS URL ending `/sso`, existing DB
+credentials, the loopback-only listener and all other settings. Do not copy a
+replacement Compose file or rerun the startup/federation helpers.
+
+```bash
+sudo /usr/local/sbin/identity-compose config --quiet
+# Only after validation succeeds:
+sudo /usr/local/sbin/identity-compose up -d --no-deps --no-build --pull never --force-recreate keycloak
+```
+
+Allow Keycloak to finish startup, then verify the endpoint split from Backstage
+before changing its active discovery configuration:
+
+```bash
+sudo /usr/local/sbin/acme-compose exec -T backstage node -e '
+(async () => {
+  const response = await fetch("http://keycloak:8080/sso/realms/acmesecure/.well-known/openid-configuration", {
+    redirect: "manual", signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error(`Private discovery HTTP ${response.status}`);
+  const m = await response.json();
+  const issuer = process.env.BACKSTAGE_ORIGIN.replace(/\/$/, "") + "/sso/realms/acmesecure";
+  if (m.issuer !== issuer) throw new Error("Issuer differs from the expected public HTTPS URL");
+  if (new URL(m.authorization_endpoint).origin !== new URL(issuer).origin) {
+    throw new Error("Browser authorization endpoint must stay on the public origin");
+  }
+  for (const key of ["token_endpoint", "userinfo_endpoint", "jwks_uri"]) {
+    if (new URL(m[key]).origin !== "http://keycloak:8080") throw new Error(`Unexpected ${key}: private route not active`);
+  }
+  console.log("Public HTTPS issuer/login and private token/user-info/JWKS: PASS");
+})().catch(error => { console.error(error.message, error.cause?.message ?? ""); process.exitCode = 1; });
+'
+```
+
+Only after `PASS`, edit `/etc/acmesecure/oidc.env` and replace **only** the
+`AUTH_OIDC_METADATA_URL` line with:
+
+```text
+AUTH_OIDC_METADATA_URL=http://keycloak:8080/sso/realms/acmesecure/.well-known/openid-configuration
+```
+
+```bash
+sudo cp -p -n /etc/acmesecure/oidc.env /etc/acmesecure/oidc.env.before-private-oidc
+sudo nano /etc/acmesecure/oidc.env
+sudo /usr/local/sbin/acme-compose config --quiet
+# Only after validation succeeds:
+sudo /usr/local/sbin/acme-compose up -d --no-deps --no-build --pull never --force-recreate backstage
+```
+
+Repeat section 1 against the now-running environment, then retry browser login.
+No Backstage image rebuild is needed. Client/session secrets, callback, Caddy,
+LDAP federation and Kiwi remain as deployed. New certificate errors after
+the browser reaches Keycloak's username/password form must be attributed to
+their actual connection; Keycloak's separate LDAPS trust has not been changed.
+Do not set `NODE_TLS_REJECT_UNAUTHORIZED=0` to bypass HTTPS globally.
+
+For rollback, restore the two `.before-private-oidc` files to their original
+paths, validate both wrappers and recreate only their respective services.
+These local copies reverse this configuration change; they do not invoke any
+backup service or alter the identity database.
+
+## 6. Material changes introduced after a5e7e99
 
 These are real behavior changes in `fcdd5ca`, not just renamed shell variables.
 They are **not deployed automatically** by updating this repository.
