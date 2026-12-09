@@ -6,6 +6,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 FILES = [
     'docs/deployment/backstage-openldap-resume.md',
+    'docs/deployment/backstage-openldap-debug-existing.md',
     'docs/deployment/kiwitcms-ldap.md',
     'docs/deployment/examples/ldap/poc.env.sh.example',
     'docs/deployment/examples/ldap/poc-common.sh',

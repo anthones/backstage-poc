@@ -135,6 +135,9 @@ starting after the already-created Keycloak database and role. It includes one
 exported operator profile for real paths/services, scoped legacy-certificate
 workarounds, and application administrator grants; backups are deferred after
 the PoC. The [Kiwi resume guide](docs/deployment/kiwitcms-ldap.md) shares that profile.
+For a server still following the earlier fixed-path recipe, use the
+[existing-deployment OIDC debug session](docs/deployment/backstage-openldap-debug-existing.md)
+before migrating; it includes the material changes since that recipe.
 
 To add Kiwi TCMS as the second application on that server, use the
 [Kiwi TCMS deployment guide](docs/deployment/deploy_debian.md). It reuses the
