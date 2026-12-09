@@ -8,6 +8,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -123,7 +124,7 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(provider['config']['authType'], ['none'])
         self.assertEqual(provider['config']['rdnLDAPAttribute'], ['cn'])
         self.assertEqual(provider['config']['usernameLDAPAttribute'], ['uid'])
-        self.assertEqual(provider['config']['customUserSearchFilter'], ['(uid=alice)'])
+        self.assertEqual(provider['config']['customUserSearchFilter'], ['(|(uid=alice))'])
         self.assertEqual(provider['config']['editMode'], ['READ_ONLY'])
         self.assertFalse(any(item['providerId'] == 'full-name-ldap-mapper' for item in api.components))
         self.assertEqual(len(api.components), 5)
@@ -146,6 +147,46 @@ class PilotTests(unittest.TestCase):
         self.assertFalse(api.user['emailVerified'])
         self.assertIsNone(api.client)
         self.assertFalse(self.secret_path.exists())
+
+    def test_reviewed_people_in_multiple_bases_export_admin_group(self):
+        api = FakeAPI()
+        api.realm = {'id': 'realm-id'}
+        operator = {'id': 'operator-id', 'username': 'operator', 'enabled': True,
+                    'email': 'operator@example.test', 'emailVerified': False,
+                    'federationLink': 'admins-provider'}
+        api.user['federationLink'] = 'users-provider'
+        manifest = Path(self.work.name) / 'people.json'
+        manifest.write_text(json.dumps({'users': [
+            {'uid': 'alice', 'base': 'ou=users,dc=example', 'admin': False},
+            {'uid': 'operator', 'base': 'ou=operators,dc=example', 'admin': True},
+        ]}))
+        original_request = api.request
+
+        def request(method, path, data=None, **kwargs):
+            parsed = urlsplit(path)
+            if parsed.path.endswith('/users') and parse_qs(parsed.query).get('username') == ['operator']:
+                return [copy.deepcopy(operator)]
+            if parsed.path.endswith('/users/operator-id'):
+                if method == 'PUT':
+                    operator.update(data)
+                    return None
+                return copy.deepcopy(operator)
+            return original_request(method, path, data, **kwargs)
+
+        with patch.dict(os.environ, POC_IDENTITIES_FILE=str(manifest)), \
+             patch.object(api, 'request', side_effect=request), \
+             patch.object(helper, 'configure_provider', side_effect=['users-provider', 'admins-provider']) as providers, \
+             patch('builtins.input', side_effect=['alice@example.test', 'operator@example.test']), \
+             contextlib.redirect_stdout(io.StringIO()):
+            helper.configure(api, ORIGIN)
+        self.assertEqual([call.args[3:5] for call in providers.call_args_list],
+                         [('ou=users,dc=example', ['alice']), ('ou=operators,dc=example', ['operator'])])
+        entities = [json.loads(item) for item in self.entity_path.read_text().split('\n---\n')]
+        self.assertEqual(entities[0]['spec']['memberOf'], [])
+        self.assertEqual(entities[1]['spec']['memberOf'], ['group:corporate/ldap-admins'])
+        self.assertEqual(entities[2]['spec']['members'], ['user:corporate/operator'])
+        self.assertEqual(helper.read_env(self.secret_path)['AUTH_OIDC_METADATA_URL'],
+                         'http://poc-sso:8080/sso/realms/acmesecure/.well-known/openid-configuration')
 
     def test_failed_sync_and_identity_collision_fail_closed(self):
         for option, message in [('sync_failed', 'LDAP sync'), ('collision', 'collides')]:
@@ -194,58 +235,6 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(request.full_url, 'http://127.0.0.1:8180/sso/admin/serverinfo')
         self.assertEqual(request.get_header('Host'), 'catalog.example.test')
         self.assertEqual(request.get_header('X-forwarded-proto'), 'https')
-
-
-class BackupTests(unittest.TestCase):
-    def test_quiesce_resume_and_dump_failure_cleanup(self):
-        import os
-        source = (SOURCE.parent / 'backup-with-keycloak.sh').read_text()
-        for identity_running, dump_fails in ((True, False), (False, False), (True, True)):
-            with self.subTest(identity_running=identity_running, dump_fails=dump_fails):
-                with tempfile.TemporaryDirectory() as temporary:
-                    root = Path(temporary)
-                    events = root / 'events'
-                    commands = {
-                        'compose': '''#!/bin/bash
-echo "compose:$*" >> "$EVENTS"
-case "$1" in
-  ps) echo backstage ;;
-  exec) if [[ "$DUMP_FAILS" == 1 ]]; then exit 9; fi; echo SQL ;;
-esac
-''',
-                        'identity': '''#!/bin/bash
-echo "identity:$*" >> "$EVENTS"
-if [[ "$1" == ps && "$IDENTITY_RUNNING" == 1 ]]; then echo keycloak; fi
-exit 0
-''',
-                        'restic': '#!/bin/bash\necho "restic:$1" >> "$EVENTS"\n',
-                        'flock': '#!/bin/bash\nexit 0\n',
-                        'curl': '#!/bin/bash\nexit 0\n',
-                    }
-                    for name, body in commands.items():
-                        command = root / name
-                        command.write_text(body)
-                        command.chmod(0o755)
-                    (root / 'backup.env').write_text('RESTIC_REPOSITORY=fake\nRESTIC_PASSWORD_FILE=fake\n')
-                    script = source.replace('/etc/acmesecure/backup.env', str(root / 'backup.env'))
-                    script = script.replace('/run/lock/acmesecure-backup.lock', str(root / 'lock'))
-                    script = script.replace('/usr/local/sbin/acme-compose', str(root / 'compose'))
-                    script = script.replace('/usr/local/sbin/identity-compose', str(root / 'identity'))
-                    script = script.replace('/var/backups/acmesecure/latest.sql', str(root / 'latest.sql'))
-                    result = subprocess.run(['bash'], input=script, text=True, capture_output=True, env={
-                        **os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
-                        'EVENTS': str(events), 'DUMP_FAILS': str(int(dump_fails)),
-                        'IDENTITY_RUNNING': str(int(identity_running)),
-                    })
-                    trace = events.read_text().splitlines()
-                    self.assertEqual(result.returncode == 0, not dump_fails, result.stderr)
-                    self.assertIn('compose:start backstage', trace)
-                    self.assertEqual('identity:start keycloak' in trace, identity_running)
-                    if dump_fails:
-                        self.assertFalse(any(item.startswith('restic:') for item in trace))
-                    else:
-                        self.assertLess(trace.index('compose:stop backstage'), trace.index('compose:start backstage'))
-                        self.assertIn('restic:check', trace)
 
 
 if __name__ == '__main__':

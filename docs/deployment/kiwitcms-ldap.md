@@ -1,293 +1,227 @@
-# Kiwi TCMS: OpenLDAP-only authentication
+# Resume Kiwi OpenLDAP: legacy certificates and administrators
 
-This runbook updates an existing deployment from the [Debian guide](deploy_debian.md).
-Keep the database, secret key, uploads, DNS, Caddy and application certificates.
-Do not repeat secret/database initialization. Authentication remains LDAP-only,
-with no SMTP, email activation or local-password fallback.
+Updated 9 December 2026. The deployed instance has passed LDAP authentication,
+form submission, CSRF, sessions, dashboard and static-file checks. Registration
+and password-reset routes return 404; one dead reset link outside the form is
+cosmetic. Preserve this working instance while applying deliberate changes.
 
-## 1. Confirm what the working search establishes
+Backups/cloud storage are deferred after the PoC and are not a prerequisite.
+No AWS account, Restic setup or backup job is invoked here.
 
-The supplied command uses **OpenLDAP over LDAPS** (no StartTLS), the search base
-`dc=ntp,dc=local`, and `inetOrgPerson` entries. It binds as the directory's
-`cn=admin,dc=ntp,dc=local`. That is a discovery account, not necessarily a person
-who can sign into Kiwi. The command does not establish a regular user's DN,
-login attribute, own-profile read rights or application eligibility.
+## 1. Use the shared exported operator configuration
 
-`server.name:99999` is treated as redacted: a real TCP port must be 1–65535.
-Use the actual endpoint throughout; `636` below is only an example. Never put
-LDAP passwords in commands, Git, `.env`, or build context for this configuration.
-No persistent reader/admin password is required: this implementation binds as
-the person signing in, then searches for that person's profile.
-
-On the **VPS**, inspect a specific approved person's entry using the same
-administrator search, requesting only relevant attributes:
+Use the same edited `poc.env.sh.example` profile as the
+[Backstage resume guide](backstage-openldap-resume.md#1-export-your-actual-paths-and-service-names-once).
+Copy it to your operator home and enter actual paths, wrapper/service names,
+networks, URLs, search bases and personal admin UIDs **once**. It contains no
+passwords. On each SSH reconnect:
 
 ```bash
-LDAPTLS_REQCERT=never ldapsearch -LLL -x -H 'ldaps://server.name:636' \
-  -D 'cn=admin,dc=ntp,dc=local' -W -b 'dc=ntp,dc=local' \
-  '(&(objectClass=inetOrgPerson)(uid=REPLACE_WITH_PILOT_UID))' \
-  dn objectClass uid cn givenName sn mail memberOf
+source "$HOME/backstage-poc.env.sh"
+source "$POC_TOOLS_DIR/poc-common.sh"
+poc_kiwi ps
 ```
 
-This reproduces the existing insecure discovery workaround only. Use the
-verified trust setup in section 3 for subsequent queries and application login.
-If `uid` is absent, inspect the known person's entry in LAM and confirm the login
-attribute with NetOps. Do not dump password hashes or entire directory exports.
-For an entry such as `uid=alice,ou=people,dc=ntp,dc=local`, the login is `alice`
-and the template is `uid={username},ou=people,dc=ntp,dc=local`.
+In particular, fill `POC_KIWI_COMPOSE`, `POC_KIWI_SERVICE`, `POC_KIWI_MANAGE`,
+`POC_KIWI_NETWORK`, `POC_KIWI_SETTINGS`, `POC_KIWI_ENV`, and the shared LDAP/pin/
+administrator variables. Commands use those exports; `poc_sudo` passes them
+across sudo. Do not put passwords in exported `POC_*` variables.
 
-A `cn=Alice Example,...` DN needs the actual CN value in the template. Changing
-the RDN to `cn` does not make a short `uid` turn into a full name. The same login
-value must match both the DN template and the configured lookup attribute.
-If people have different parent OUs, arbitrary CNs, or cannot read their own
-profiles, stop here: this fixed-DN implementation needs a search-before-bind
-extension and a dedicated read-only reader. Do not use the directory root/admin
-account as a permanent application workaround.
+## 2. Keep the correct LDAP model
 
-## 2. Correct package paths, settings and image
-
-The file belongs at **`tcms/kiwi_auth/ldap.py`** in the Kiwi package. Its dotted
-path is **`tcms.kiwi_auth.ldap`**, including the parent packages. `ldap.*` searches
-for an unrelated top-level module; it does not mean a file inside `kiwi_auth`.
-Do not install `python-ldap` to fix this import error.
-
-The matching deployable examples are in [examples/kiwitcms-ldap](examples/kiwitcms-ldap/).
-Change all these values in `/srv/kiwitcms/local_settings.py` together:
+The module is **`tcms.kiwi_auth.ldap`**, and both synchronous/asynchronous LDAP
+login require an active Kiwi profile. The formatter searches by escaped UID,
+gets exactly one eligible person's actual **CN-based DN**, then the backend
+binds with that DN and the person's password. There is no DN-template expansion
+from first/last name and no AD UPN domain.
 
 ```python
 AUTHENTICATION_BACKENDS = [
     "tcms.kiwi_auth.ldap.LDAPOnlyBackend",
     "tcms.kiwi_auth.ldap.ObjectPermissionsOnlyBackend",
 ]
-# First item of MIDDLEWARE, retaining the Kiwi defaults after it:
-# "tcms.kiwi_auth.ldap.BlockLocalAccountFlowsMiddleware"
 LDAP_AUTH_FORMAT_USERNAME = "tcms.kiwi_auth.ldap.format_username"
 LDAP_AUTH_FORMAT_SEARCH_FILTERS = "tcms.kiwi_auth.ldap.eligible_filters"
-LDAP_AUTH_OBJECT_CLASS = "inetOrgPerson"
-LDAP_AUTH_USER_FIELDS = {
-    "username": "uid",  # Confirm against the person found above.
-    "first_name": "givenName",
-    "last_name": "sn",
-    "email": "mail",   # Optional profile metadata, no activation.
-}
-LDAP_AUTH_USER_LOOKUP_FIELDS = ("username",)
 ```
 
-Merge the supplied complete settings file to retain dummy mail, account-flow
-blocking, CSRF/hosts and the login template. Remove
-`LDAP_AUTH_ACTIVE_DIRECTORY_DOMAIN` and the AD principal formatter. Do not add
-Django's stock `ModelBackend`; the custom LDAP backend already supplies global
-permissions, and the Guardian wrapper supplies object permissions without
-accepting local passwords.
+`LDAP_REQUIRED_FILTER` is an additional **static** eligibility predicate, with
+parentheses; it never substitutes `{username}`. The entered UID is already
+added automatically. `LDAP_USER_DN_TEMPLATE` is unused: remove it from an old
+`.env` only together with any Compose `${LDAP_USER_DN_TEMPLATE:?...}` entry.
+Do not regenerate DB credentials, add a local `ModelBackend`, run
+`initial_setup`/`createsuperuser`, enable SMTP, or activate accounts by email.
 
-Edit `/srv/kiwitcms/.env`, preserving every existing image/database/application
-secret. Remove `LDAP_DOMAIN` and set the four LDAP values:
+## 3. Legacy CA workaround, scoped to LDAP
 
-```dotenv
-LDAP_URL=ldaps://server.name:636
-LDAP_SEARCH_BASE=dc=ntp,dc=local
-LDAP_USER_DN_TEMPLATE='uid={username},ou=people,dc=ntp,dc=local'
-LDAP_REQUIRED_FILTER='(uid=alice)'
-```
+The malformed self-signed CA is not being replaced. The updated shared recipe
+runs a **pinned stunnel relay** on the actual Kiwi network. It authenticates the
+LDAP server's current leaf certificate directly; CA-chain extension compliance
+is waived. See the Backstage guide's certificate section for creating/checking
+the leaf pin and starting the shared relay. A CA certificate is not a peer pin
+unless the server actually presents that exact certificate.
 
-The DN and `alice` above are **examples**, not discovered values. The pilot
-filter deliberately admits one approved person. `(objectClass=inetOrgPerson)`
-as the required filter admits every matching person under the search base;
-use it only if that is the intended access policy. OpenLDAP does not require
-`memberOf`, and AD's `userAccountControl` predicate is inapplicable. A
-`posixGroup` with `memberUid` needs a separate group lookup; do not put that
-group attribute into a user-entry filter. Ask NetOps to confirm any membership
-and lock/expiry rules. This example does not mirror groups or grant roles.
+The short private LDAP hop stays inside the selected Docker networks; the relay
+uses TLS 1.2+ to the real directory. There is no `ssl.SSLContext.wrap_socket`
+process-wide monkeypatch and no globally disabled HTTPS verification in the new
+settings. This is an explicit PoC transport tradeoff, not a claim the CA is now
+standards-compliant.
+[stunnel pinning](https://www.stunnel.org/auth.html#certificate-pinning).
 
-In `/srv/kiwitcms/compose.yaml`, replace the old `LDAP_DOMAIN` environment entry
-with `LDAP_USER_DN_TEMPLATE`; the web service must contain:
-
-```yaml
-environment:
-  # Retain all existing database, FQDN and secret variables.
-  LDAP_URL: ${LDAP_URL:?Set LDAP_URL}
-  LDAP_SEARCH_BASE: ${LDAP_SEARCH_BASE:?Set LDAP_SEARCH_BASE}
-  LDAP_USER_DN_TEMPLATE: ${LDAP_USER_DN_TEMPLATE:?Set LDAP_USER_DN_TEMPLATE}
-  LDAP_REQUIRED_FILTER: ${LDAP_REQUIRED_FILTER:?Set LDAP_REQUIRED_FILTER}
-# Append to existing volumes, not a replacement for them:
-volumes:
-  - ./ldap-ca.pem:/Kiwi/ldap-ca.pem:ro
-```
-
-The supplied Dockerfile discovers Kiwi's installed package location and copies
-`tcms/kiwi_auth/ldap.py` there. A host source edit alone cannot change an already
-built/running image. If maintaining that file in a Kiwi fork, keep it versioned
-there too; ensure the derived image uses the same reviewed copy rather than
-overwriting it with an older template.
-
-After the existing backup and before cutover, prepare/build from the updated
-repository templates (**Bash on the VPS**):
+First verify the relay from the existing serving container, before editing the
+working settings. This test performs an anonymous UID search only; it changes
+no Kiwi accounts:
 
 ```bash
-KIWI_GUIDE_FILES=/srv/acmesecure/repo/docs/deployment/examples/kiwitcms-ldap
-install -d -m 0755 /srv/kiwitcms/ldap/tcms/kiwi_auth
-cp "$KIWI_GUIDE_FILES/Dockerfile.ldap" /srv/kiwitcms/ldap/
-cp "$KIWI_GUIDE_FILES/tcms/kiwi_auth/ldap.py" /srv/kiwitcms/ldap/tcms/kiwi_auth/
-cp -R "$KIWI_GUIDE_FILES/templates" /srv/kiwitcms/ldap/
-# Select your already-reviewed base tag; do not silently upgrade Kiwi here.
-BASE_IMAGE='local/kiwitcms-base:REPLACE_WITH_EXISTING_REVIEWED_TAG'
-KIWI_IMAGE="local/kiwitcms:openldap-$(date -u +%Y%m%dT%H%M%SZ)"
-sudo docker build --build-arg "KIWI_BASE=$BASE_IMAGE" \
-  -f /srv/kiwitcms/ldap/Dockerfile.ldap -t "$KIWI_IMAGE" /srv/kiwitcms/ldap
-printf 'Set KIWI_IMAGE in /srv/kiwitcms/.env to %s\n' "$KIWI_IMAGE"
-```
-
-Do that `.env` edit and merge `local_settings.py` before the checks below.
-Do not recreate web until the candidate image and configuration pass them.
-
-## 3. Trust the self-signed directory certificates
-
-`LDAPTLS_REQCERT=never` configures the OpenLDAP command-line client for that
-process. Kiwi uses Python **ldap3**, whose TLS settings are separate. It also
-runs in a container; trusting a certificate on the VPS alone is insufficient.
-
-Obtain the public root/intermediate CA certificates from NetOps over a verified
-channel. For a truly self-signed server certificate, obtain and verify that
-certificate as the trust anchor; renewal requires replacing it. A self-signed
-root CA is normal: clients must explicitly trust it. Do not copy private keys.
-Do not trust a certificate solely because an unauthenticated connection returned
-it. The LDAP hostname must match the certificate SAN; use the certified DNS name
-or have NetOps reissue the certificate if it does not.
-
-```bash
-sudo install -m 0644 /PATH/TO/VERIFIED-LDAP-TRUST-BUNDLE.pem /srv/kiwitcms/ldap-ca.pem
-# Inspect the first certificate; confirm the expected fingerprint with NetOps.
-openssl x509 -in /srv/kiwitcms/ldap-ca.pem -noout -subject -issuer -fingerprint -sha256
-openssl s_client -connect server.name:636 -servername server.name \
-  -CAfile /srv/kiwitcms/ldap-ca.pem -verify_hostname server.name \
-  -verify_return_error </dev/null
-LDAPTLS_REQCERT=demand LDAPTLS_CACERT=/srv/kiwitcms/ldap-ca.pem \
-  ldapsearch -LLL -x -H 'ldaps://server.name:636' \
-  -D 'uid=alice,ou=people,dc=ntp,dc=local' -W -b 'dc=ntp,dc=local' \
-  '(&(objectClass=inetOrgPerson)(uid=alice))' dn uid givenName sn mail
-```
-
-Use the real person's DN and password in that last check. Expect successful
-certificate verification and exactly the expected profile. An admin search
-succeeding does not establish the person's bind/read permissions.
-
-The supplied `/srv/kiwitcms/local_settings.py` keeps verification enabled:
-
-```python
-import ssl
-from ldap3 import Tls
-LDAP_AUTH_CONNECT_USE_SSL = True
-LDAP_AUTH_USE_TLS = False  # LDAPS; no -ZZ / StartTLS in the supplied command.
-LDAP_AUTH_CONNECT_ARGS = {
-    "tls": Tls(validate=ssl.CERT_REQUIRED, ca_certs_file="/Kiwi/ldap-ca.pem"),
-}
-```
-
-Do not add `CERT_NONE` or assume a VPS environment variable applies here.
-For this library's LDAPS mode, the `Tls` object belongs in
-`LDAP_AUTH_CONNECT_ARGS`; `LDAP_AUTH_TLS_ARGS` is used when enabling StartTLS.
-[ldap3 TLS settings](https://ldap3.readthedocs.io/en/latest/ssltls.html),
-[django-python3-ldap connection implementation](https://github.com/etianen/django-python3-ldap/blob/master/django_python3_ldap/ldap.py).
-
-## 4. Test inside the Kiwi container
-
-Validate the candidate Compose configuration without printing its secrets:
-
-```bash
-sudo /usr/local/sbin/kiwi-compose config --quiet
-sudo /usr/local/sbin/kiwi-compose run --rm --no-deps web /Kiwi/manage.py shell -c '
-from django.conf import settings
-from django.contrib.auth import get_backends
-from tcms.kiwi_auth import ldap
-expected = ["tcms.kiwi_auth.ldap.LDAPOnlyBackend", "tcms.kiwi_auth.ldap.ObjectPermissionsOnlyBackend"]
-assert list(settings.AUTHENTICATION_BACKENDS) == expected
-assert len(get_backends()) == 2
-print("Loaded module:", ldap.__file__)
-assert settings.EMAIL_BACKEND == "django.core.mail.backends.dummy.EmailBackend"
-print("Import and LDAP-only settings checks passed")
+poc_kiwi exec -T -e POC_LDAP_RELAY_ALIAS -e POC_LDAP_RELAY_PORT \
+  -e POC_LDAP_USER_BASE -e POC_LDAP_UID_ATTRIBUTE -e POC_PILOT_UID \
+  "$POC_KIWI_SERVICE" "$POC_KIWI_MANAGE" shell --no-imports -c '
+import os
+from ldap3 import Server, Connection, SUBTREE, NONE
+from ldap3.utils.conv import escape_filter_chars
+server=Server(os.environ["POC_LDAP_RELAY_ALIAS"], port=int(os.environ["POC_LDAP_RELAY_PORT"]), get_info=NONE, connect_timeout=5)
+with Connection(server, auto_bind=True, raise_exceptions=True, receive_timeout=10) as conn:
+    attribute=os.environ["POC_LDAP_UID_ATTRIBUTE"]
+    uid=escape_filter_chars(os.environ["POC_PILOT_UID"])
+    conn.search(os.environ["POC_LDAP_USER_BASE"], f"({attribute}={uid})", search_scope=SUBTREE, attributes=[attribute], size_limit=2)
+    assert len(conn.entries)==1, "Expected one pilot entry through the pinned relay"
+    print("Pinned LDAP relay search: PASS")
 '
 ```
 
-Then validate **container DNS/network, CA chain and hostname**, before entering
-any directory password. No database or LDAP bind is needed for this check:
+If it fails, keep Kiwi's current working transport and investigate the relay
+pin, DNS/network membership or LDAP ACL. Once it passes, save a **local config
+rollback copy**, merge the new TLS block from the supplied settings and remove
+the old process-wide monkeypatch from your actual settings file:
 
 ```bash
-sudo /usr/local/sbin/kiwi-compose run --rm --no-deps web /Kiwi/manage.py shell -c '
-import socket, ssl
-from urllib.parse import urlsplit
-from django.conf import settings
-endpoint = urlsplit(settings.LDAP_AUTH_URL[0])
-assert endpoint.scheme == "ldaps", "This check expects LDAPS"
-context = ssl.create_default_context(cafile="/Kiwi/ldap-ca.pem")
-with socket.create_connection((endpoint.hostname, endpoint.port or 636), timeout=5) as sock:
-    with context.wrap_socket(sock, server_hostname=endpoint.hostname) as secure:
-        print("Container TLS verified:", secure.version())
-'
+poc_sudo install -d -m 0700 "$POC_STATE_DIR"
+poc_sudo install -m 0600 "$POC_KIWI_SETTINGS" "$POC_STATE_DIR/kiwi-settings.before-relay.py"
+poc_sudo nano "$POC_KIWI_SETTINGS"
 ```
 
-If TLS passes, isolate the actual **user bind and eligibility/profile search**:
+Copy the `urlsplit` and `ImproperlyConfigured` imports and the TLS/transport block
+from `examples/kiwitcms-ldap/local_settings.py`. Preserve all your other site,
+DB, template, no-mail and account-flow settings. Delete the `_ctx_wrap_socket_safe`
+function and the assignment to `ssl.SSLContext.wrap_socket` once this relay mode
+is selected. Do not replace your whole settings file and lose unrelated values.
+
+Select a generated Compose environment override using your **existing** wrapper:
 
 ```bash
-sudo /usr/local/sbin/kiwi-compose run --rm --no-deps web /Kiwi/manage.py shell -c '
+poc_sudo python3 "$POC_TOOLS_DIR/configure-poc-runtime.py" kiwi-relay
+poc_kiwi config --quiet
+poc_kiwi up -d --no-deps --force-recreate "$POC_KIWI_SERVICE"
+```
+
+The override sets `LDAP_TRANSPORT=relay`, `LDAP_RELAY_HOST`, the private
+`LDAP_URL`, and `LDAP_SEARCH_BASE` from `POC_LDAP_USER_BASE`. It preserves your existing admission filter unless you deliberately
+set `POC_KIWI_ELIGIBILITY_FILTER`. The baseline `.env` may still hold the old
+upstream URL; the final Compose layer now selects the running transport.
+Use the actual `POC_LDAP_URL` in the operator profile for the remote LDAPS peer.
+
+## 4. Resolve application and directory administrators
+
+Set the profile's **personal** `POC_APP_ADMIN_UIDS` and/or `POC_LDAP_ADMIN_UIDS`,
+or the real directory-admin group DN and membership attribute. A privileged
+`cn=admin,...` root/bind DN may have no UID/person entry and cannot be used as a
+Kiwi login. Administrators outside `ou=users` are supported through the common
+`POC_LDAP_USER_BASE` or an additional `POC_LDAP_ADMIN_BASE`; do not assume their
+accounts are absent merely because they were not under the old narrow base.
+
+Run the shared read-only directory resolver from Backstage guide section 5.
+It supports direct `member`, `uniqueMember` and `memberUid` group membership,
+resolves actual UIDs/DNs, rejects missing/ambiguous people, and saves the reviewed
+JSON list at `POC_IDENTITIES_FILE`. Do not fabricate a local user for a bind DN.
+If the group is unreadable, use field-confirmed personal UIDs until a deliberate
+reader configuration is available. Unknown nested memberships confer no rights.
+
+Kiwi's user search base in your settings/env must also cover the selected people.
+If their actual entries require multiple unrelated naming contexts, configure
+that directory lookup deliberately before granting rights; the existing Kiwi
+backend has one search base. Its eligibility filter must admit the selected
+administrators under the same disabled/lock policy. Directory administration
+alone never bypasses the application admission filter.
+
+If changing admission, put the complete approved static expression in
+`POC_KIWI_ELIGIBILITY_FILTER`, source the profile and re-run `kiwi-relay` plus
+web recreation. Preserve normal account-disable rules; do not blindly OR in an
+administrator condition that bypasses them. Leaving it empty preserves the old
+policy. `(objectClass=inetOrgPerson)` admits all matching people and is appropriate
+only if that is the intended PoC policy.
+
+## 5. Add/promote approved LDAP people to Kiwi administrator
+
+The following grants **Kiwi** `is_staff` and `is_superuser` to all reviewed admin
+records (explicit personal UIDs and/or resolved directory group). It provisions
+missing profiles from the current directory, checks unique current DN and
+eligibility again, refuses to reactivate a locally inactive profile, and sets
+an unusable local password. All database grants commit together. It requires
+trusted VPS sudo access but no other person's LDAP password; it does not bypass
+LDAP authentication on subsequent sign-in.
+
+```bash
+export POC_DIRECTORY_USERS_JSON="$(poc_sudo cat "$POC_IDENTITIES_FILE")"
+poc_kiwi exec -T -e POC_DIRECTORY_USERS_JSON \
+  "$POC_KIWI_SERVICE" "$POC_KIWI_MANAGE" shell --no-imports \
+  -c 'import sys; exec(compile(sys.stdin.read(), "kiwi-admins", "exec"), {"__name__": "__main__"})' \
+  < "$POC_TOOLS_DIR/kiwi-admins.py"
+unset POC_DIRECTORY_USERS_JSON
+```
+
+Review existing username collisions/privileges before intentionally promoting
+an old row. The output must list only the intended personal accounts. Sign in
+again using each person's **UID and own LDAP password**, then visit `/admin/`.
+LDAP/root bind credentials are not a replacement for a personal account.
+
+A directory/group snapshot is a grant input, not automatic ongoing role sync.
+Removing a UID from the profile does not silently demote an existing superuser.
+To revoke one person's flags, use an explicit UID and revoke their sessions
+through your chosen operator process (do not clear everyone indiscriminately):
+
+```bash
+read -r -p 'Personal UID whose Kiwi administrator flags should be removed: ' POC_REVOKE_UID
+export POC_REVOKE_UID
+poc_kiwi exec -T -e POC_REVOKE_UID "$POC_KIWI_SERVICE" "$POC_KIWI_MANAGE" shell --no-imports -c '
+import os
+from django.contrib.auth import get_user_model
+user=get_user_model().objects.get(username=os.environ["POC_REVOKE_UID"])
+user.is_staff=False
+user.is_superuser=False
+user.save(update_fields=["is_staff","is_superuser"])
+print("Removed Kiwi administrator flags from:", user.get_username())
+'
+unset POC_REVOKE_UID
+```
+
+Remaining group/object permissions can still confer specific rights; review
+those separately when offboarding. Do not disable the last intended administrator
+without another tested administrator or SSH recovery path.
+
+## 6. Recheck the working instance
+
+```bash
+poc_kiwi exec "$POC_KIWI_SERVICE" "$POC_KIWI_MANAGE" shell --no-imports -c '
 from getpass import getpass
-from django_python3_ldap.ldap import connection
-from tcms.kiwi_auth.ldap import format_username
-username = input("Approved personal LDAP uid: ").strip()
-print("Expected user DN:", format_username({"username": username}))
-with connection(username=username, password=getpass("Directory password: ")) as conn:
-    if conn is None:
-        raise SystemExit("LDAP bind failed; inspect the warning above")
-    if not conn.has_user(username=username):
-        raise SystemExit("Bind succeeded but profile lookup failed: check uid, search base, eligibility filter and user read ACL")
-    print("User bind and eligible profile lookup passed; no Kiwi privileges changed")
+from django.contrib.auth import authenticate
+username=input("Personal UID: ").strip()
+user=authenticate(username=username,password=getpass("Directory password: "))
+print("Kiwi sign-in:", user.get_username() if user else "FAILED")
+if user:
+    print("active/staff/superuser:", user.is_active, user.is_staff, user.is_superuser)
 '
 ```
 
-An `invalidCredentials` result points to the DN/password or directory policy.
-A successful bind followed by failed lookup points to the search configuration
-or ACLs. TLS/network exceptions precede either. Keep test output private and
-redact personal data before sharing. Avoid DEBUG protocol logging of credentials.
+Expect administrator flags true only for intentionally promoted accounts; normal
+users remain normal. Re-run the existing page/session/static checks. Both correct
+and wrong password behavior and inactive-user denial must remain intact. The
+no-SMTP/no-activation/no-local-password policy is unchanged.
 
-## 5. Promote the approved personal account and recreate web
+For the existing private Kiwi HTTPS upstream, use its already-established
+certificate/name if it is valid; if it uses the same broken CA, apply the same
+**server-key pin** pattern as the shared HTTPS helper with a pin for that actual
+Kiwi upstream leaf—not a different Caddy/LDAP certificate.
 
-Only after the preceding checks pass, use an authorized personal account to
-bootstrap Kiwi administration. OpenLDAP root DN privileges do not imply Kiwi
-superuser privileges. Verify any existing local username/privilege collision
-before this command; authentication may update an existing Kiwi row.
-
-```bash
-sudo /usr/local/sbin/kiwi-compose run --rm --no-deps web /Kiwi/manage.py shell -c '
-from getpass import getpass
-from django.contrib.auth import authenticate, get_backends
-get_backends()
-username = input("Approved personal LDAP uid (not cn=admin): ").strip()
-user = authenticate(username=username, password=getpass("Directory password: "))
-if user is None:
-    raise SystemExit("LDAP sign-in failed or the Kiwi profile is inactive; no promotion performed")
-user.is_staff = True
-user.is_superuser = True
-user.set_unusable_password()
-user.save(update_fields=["is_staff", "is_superuser", "password"])
-print("Promoted LDAP user:", user.get_username())
-'
-sudo /usr/local/sbin/kiwi-compose up -d --force-recreate --wait --wait-timeout 180 web
-sudo /usr/local/sbin/kiwi-compose exec web /Kiwi/manage.py check --deploy
-```
-
-Run the prompts from an interactive SSH terminal. Do not run `initial_setup` or
-`createsuperuser` on this existing database. Existing inactive Kiwi profiles
-stay blocked; investigate deliberate deactivation rather than bulk-activating.
-No email is sent and no local password is accepted. Changing backend paths
-makes sessions recorded against the old path unusable; users must sign in again.
-Use the main guide's Kiwi-only session cleanup when explicit revocation is needed.
-
-Test eligible login, wrong/empty passwords, denied users and locally inactive
-profiles, plus browser/RPC and global/object permissions. Directory lock/expiry
-must be tested against the actual NetOps policy. LDAP is checked at login;
-offboarding also needs local deactivation and session revocation. Back up the
-updated `ldap/` build context, settings, `.env` and CA as in the main guide.
-
-Repository regression checks use Django and an ldap3 mock directory:
-`python scripts/test_kiwi_ldap_example.py` after installing Django,
-`django-guardian`, and the LDAP packages pinned in `Dockerfile.ldap` into a
-separate test environment. These checks do not prove connectivity to the live VPS.
+If a relay cutover fails, restore the saved settings and original Kiwi wrapper
+from `POC_STATE_DIR/kiwi-compose.base`, then recreate only the selected Kiwi
+service. This returns its previously working transport while you diagnose the
+pin; do not reset DB secrets or create local-password fallback accounts.

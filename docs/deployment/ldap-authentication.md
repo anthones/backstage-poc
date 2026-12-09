@@ -1,5 +1,11 @@
 # LDAP-backed sign-in for the deployed Backstage instance
 
+> **Current PoC, 9 December 2026:** use the [Backstage resume guide](backstage-openldap-resume.md)
+> for the confirmed OpenLDAP setup, non-correctable legacy CA on LDAPS and HTTPS,
+> exported paths/services and administrator grants. This older general guide's
+> normal CA-trust and backup prerequisites do not apply to that resume procedure;
+> backups are deferred until after the PoC.
+
 This guide extends the **working [Debian VPS deployment](debian-vps.md)**. Keep
 its containers, PostgreSQL, public Backstage origin, Caddy routing, IP allowlist,
 release directories, and backup process. The examples use

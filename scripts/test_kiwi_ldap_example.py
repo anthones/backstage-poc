@@ -81,6 +81,20 @@ class LDAPExampleTests(unittest.TestCase):
         self.assertFalse(settings.LDAP_AUTH_USE_TLS)
         self.assertEqual(settings.EMAIL_BACKEND, 'django.core.mail.backends.dummy.EmailBackend')
 
+    def test_scoped_relay_mode_and_bad_configuration(self):
+        from django.core.exceptions import ImproperlyConfigured
+        with patch.dict(os.environ, LDAP_TRANSPORT='relay', LDAP_URL='ldap://private-relay:1389',
+                        LDAP_RELAY_HOST='private-relay'):
+            relay = runpy.run_path(str(EXAMPLE / 'local_settings.py'))
+            self.assertFalse(relay['LDAP_AUTH_CONNECT_USE_SSL'])
+            self.assertEqual(relay['LDAP_AUTH_CONNECT_ARGS'], {})
+            with patch.dict(os.environ, LDAP_URL='ldap://unreviewed-host:1389'):
+                with self.assertRaises(ImproperlyConfigured):
+                    runpy.run_path(str(EXAMPLE / 'local_settings.py'))
+            with patch.dict(os.environ, LDAP_TRANSPORT='typo'):
+                with self.assertRaises(ImproperlyConfigured):
+                    runpy.run_path(str(EXAMPLE / 'local_settings.py'))
+
     def test_dn_and_filter_escape(self):
         self.assertEqual(self.module.eligible_filters({'uid': '*)(uid=*)'}),
                          [r'(uid=\2a\29\28uid=\2a\29)', '(description=kiwi-approved)'])

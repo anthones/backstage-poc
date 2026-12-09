@@ -2,7 +2,9 @@
 import os
 import ssl
 from copy import deepcopy
+from urllib.parse import urlsplit
 
+from django.core.exceptions import ImproperlyConfigured
 from ldap3 import Tls
 from tcms.settings import common as kiwi_defaults
 
@@ -40,11 +42,21 @@ TEMPLATES = deepcopy(kiwi_defaults.TEMPLATES)
 TEMPLATES[0]["DIRS"] = ["/Kiwi/ldap-templates", *TEMPLATES[0].get("DIRS", [])]
 
 LDAP_AUTH_URL = [os.environ["LDAP_URL"]]
-LDAP_AUTH_CONNECT_USE_SSL = True
-LDAP_AUTH_USE_TLS = False  # StartTLS is a different mode; this example uses LDAPS.
-LDAP_AUTH_CONNECT_ARGS = {
-    "tls": Tls(validate=ssl.CERT_REQUIRED, ca_certs_file="/Kiwi/ldap-ca.pem"),
-}
+LDAP_AUTH_USE_TLS = False
+LDAP_TRANSPORT = os.environ.get("LDAP_TRANSPORT", "ldaps")
+if LDAP_TRANSPORT not in ("ldaps", "relay"):
+    raise ImproperlyConfigured("LDAP_TRANSPORT must be ldaps or relay")
+if LDAP_TRANSPORT == "relay":
+    endpoint = urlsplit(LDAP_AUTH_URL[0])
+    if endpoint.scheme != "ldap" or endpoint.hostname != os.environ["LDAP_RELAY_HOST"]:
+        raise ImproperlyConfigured("Relay mode must point to the explicitly configured private LDAP relay")
+    LDAP_AUTH_CONNECT_USE_SSL = False
+    LDAP_AUTH_CONNECT_ARGS = {}  # TLS + certificate pinning occur at the private stunnel relay.
+else:
+    LDAP_AUTH_CONNECT_USE_SSL = True
+    LDAP_AUTH_CONNECT_ARGS = {
+        "tls": Tls(validate=ssl.CERT_REQUIRED, ca_certs_file="/Kiwi/ldap-ca.pem"),
+    }
 LDAP_AUTH_CONNECT_TIMEOUT = 5
 LDAP_AUTH_RECEIVE_TIMEOUT = 10
 LDAP_AUTH_SEARCH_BASE = os.environ["LDAP_SEARCH_BASE"]

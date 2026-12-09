@@ -131,7 +131,10 @@ provider or a new Keycloak connection to LDAP/AD.
 
 For the confirmed 4 GB VPS and OpenLDAP setup, continue with the
 [Backstage LDAP resume guide](docs/deployment/backstage-openldap-resume.md),
-starting after the already-created Keycloak database and role.
+starting after the already-created Keycloak database and role. It includes one
+exported operator profile for real paths/services, scoped legacy-certificate
+workarounds, and application administrator grants; backups are deferred after
+the PoC. The [Kiwi resume guide](docs/deployment/kiwitcms-ldap.md) shares that profile.
 
 To add Kiwi TCMS as the second application on that server, use the
 [Kiwi TCMS deployment guide](docs/deployment/deploy_debian.md). It reuses the

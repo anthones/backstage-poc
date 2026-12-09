@@ -10,10 +10,24 @@ without Samba4**, uses self-signed certificate chains, and an LDAPS search from
 the VPS with verification bypassed returned `inetOrgPerson` entries under
 `dc=ntp,dc=local`, using discovery bind DN `cn=admin,dc=ntp,dc=local`.
 The shared hostname/port are treated as redacted; `99999` cannot be a real TCP port.
-Regular-user DN/username attributes, verified CA trust, container connectivity,
-own-profile ACLs, eligibility and lock policy remain unconfirmed. See the
-[Kiwi OpenLDAP runbook](kiwitcms-ldap.md); the bypassed search is not a successful
-application login or a certificate validation test.
+Subsequent application checks confirmed UID lookup to
+`cn=<firstname><lastname>,ou=users,dc=ntp,dc=local`, successful personal-password
+bind, Kiwi sign-in/session acceptance and page/static responses. These do not
+establish standards-compliant certificate validation or every account-lock rule.
+
+Confirmed 9 December: the non-correctable legacy self-signed CA affects **both
+LDAPS and Backstage/Keycloak HTTPS**. The exact validation defect is unconfirmed;
+the active [Backstage resume guide](backstage-openldap-resume.md) uses a peer-pinned
+LDAP relay, a private same-host OIDC backchannel and scoped browser/probe key pins.
+It does not require CA reissuance or an AWS/backup account.
+
+Directory administrators' personal UIDs/group location are still to be confirmed;
+they are not visible under the previously inspected user/group OUs. Prepare
+explicit personal UIDs or a readable `member`/`uniqueMember`/`memberUid` group,
+including an additional search base if necessary. A special `cn=admin,...` bind
+DN may have no person account and is not itself an application login. Both
+resume guides describe explicit application grants and revocation. The older
+standard-CA probe below is a reference path, not a prerequisite for this PoC.
 
 ## What a hostname can tell you
 
