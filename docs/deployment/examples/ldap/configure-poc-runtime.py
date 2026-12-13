@@ -51,7 +51,8 @@ def render():
     config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     state_dir = Path(var('STATE_DIR'))
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in ('LDAP_PIN_CERT', 'HTTPS_PIN_CERT'):
+    https_trust = 'HTTPS_CA_CERT' if os.environ.get('POC_HTTPS_CA_CERT') else 'HTTPS_PIN_CERT'
+    for name in ('LDAP_PIN_CERT', https_trust):
         subprocess.run(['openssl', 'x509', '-in', var(name), '-noout'], check=True)
     ldap = urlsplit(var('LDAP_URL'))
     if ldap.scheme != 'ldaps' or not ldap.hostname:

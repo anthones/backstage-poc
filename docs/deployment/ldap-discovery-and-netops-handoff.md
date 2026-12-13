@@ -15,11 +15,18 @@ Subsequent application checks confirmed UID lookup to
 bind, Kiwi sign-in/session acceptance and page/static responses. These do not
 establish standards-compliant certificate validation or every account-lock rule.
 
-Confirmed 9 December: the non-correctable legacy self-signed CA affects **both
-LDAPS and Backstage/Keycloak HTTPS**. The exact validation defect is unconfirmed;
-the active [Backstage resume guide](backstage-openldap-resume.md) uses a peer-pinned
-LDAP relay, a private same-host OIDC backchannel and scoped browser/probe key pins.
-It does not require CA reissuance or an AWS/backup account.
+Reported 9 December: the non-correctable legacy CA was believed to affect both
+LDAPS and Backstage/Keycloak HTTPS. **Corrected by the live check on 13 December:**
+the loopback Caddy HTTPS listener serves a leaf issued by its own local CA.
+Strict curl validation against
+`/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt` returned HTTP 200;
+its subject/issuer are `CN=Caddy Local Authority - 2026 ECC Root`. The earlier
+HTTPS pin file contained a different `CA:TRUE` certificate (`CN=local`), causing
+curl error 90. Use Caddy root trust for this listener; other endpoints require
+their own evidence. The legacy LDAPS defect remains unconfirmed and unchanged.
+The [Backstage resume guide](backstage-openldap-resume.md) retains the peer-pinned
+LDAP relay and private same-host OIDC recipe; it now supports strict HTTPS CA
+verification for the proven Caddy chain. It requires no CA reissuance or AWS.
 
 Directory administrators' personal UIDs/group location are still to be confirmed;
 they are not visible under the previously inspected user/group OUs. Prepare

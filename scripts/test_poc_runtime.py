@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -104,6 +105,54 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(env['LDAP_URL'], 'ldap://internal-directory:1389')
         self.assertEqual(env['LDAP_SEARCH_BASE'], 'dc=example,dc=test')
         self.assertNotIn('LDAP_REQUIRED_FILTER', env)
+
+    def test_caddy_ca_mode_does_not_require_https_leaf_pin(self):
+        ca = str(self.root / 'Caddy root.crt')
+        with patch.dict(os.environ, POC_HTTPS_CA_CERT=ca, POC_HTTPS_PIN_CERT=''):
+            openssl = self.render()
+        self.assertEqual(openssl.call_args_list[1].args[0],
+                         ['openssl', 'x509', '-in', ca, '-noout'])
+
+
+class HTTPSHelperTests(unittest.TestCase):
+    def invoke(self, ca='', status=0):
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / 'curl.args'
+            script = '''
+source "$POC_COMMON_FILE"
+poc_sudo() { printf '%s\\n' "$@" > "$POC_CALL_LOG"; return "$POC_TEST_CURL_STATUS"; }
+curl() { printf '%s\\n' "$@" > "$POC_CALL_LOG"; return "$POC_TEST_CURL_STATUS"; }
+poc_https_pin() { printf '%s\\n' 'sha256//test-only'; }
+poc_https --connect-to portal:443:127.0.0.1:443 https://portal/sso/realms/master/.well-known/openid-configuration
+'''
+            result = subprocess.run(['bash', '-c', script], capture_output=True, text=True,
+                env={**os.environ, 'POC_COMMON_FILE': str(SOURCE.parent / 'poc-common.sh'),
+                     'POC_CALL_LOG': str(log), 'POC_TEST_CURL_STATUS': str(status),
+                     'POC_HTTPS_CA_CERT': ca})
+            return result, log.read_text().splitlines()
+
+    def test_ca_mode_verifies_chain_and_preserves_arguments(self):
+        result, args = self.invoke('/private/Caddy root.crt')
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(args[:2], ['curl', '-q'])
+        self.assertEqual(args[args.index('--cacert') + 1], '/private/Caddy root.crt')
+        self.assertNotIn('--insecure', args)
+        self.assertNotIn('--pinnedpubkey', args)
+        self.assertEqual(args[-3:], ['--connect-to', 'portal:443:127.0.0.1:443',
+                                    'https://portal/sso/realms/master/.well-known/openid-configuration'])
+
+    def test_ca_validation_failure_does_not_fall_back_to_insecure(self):
+        result, args = self.invoke('/wrong/root.crt', status=60)
+        self.assertEqual(result.returncode, 60)
+        self.assertIn('--cacert', args)
+        self.assertNotIn('--insecure', args)
+
+    def test_explicit_pin_mode_remains_available(self):
+        result, args = self.invoke()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('--insecure', args)
+        self.assertEqual(args[args.index('--pinnedpubkey') + 1], 'sha256//test-only')
+        self.assertNotIn('--cacert', args)
 
 
 if __name__ == '__main__':

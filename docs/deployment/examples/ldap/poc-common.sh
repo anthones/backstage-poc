@@ -19,8 +19,14 @@ poc_https_pin() (
   printf 'sha256//%s\n' "$key"
 )
 poc_https() {
+  # Prefer a verified CA when available. Failure must not fall back to pin mode.
+  if [[ -n "${POC_HTTPS_CA_CERT:-}" ]]; then
+    poc_sudo curl -q --noproxy '*' --cacert "$POC_HTTPS_CA_CERT" \
+      --fail --silent --show-error "$@"
+    return $?
+  fi
   local pin
   pin=$(poc_https_pin) || return
   [[ -n "$pin" ]] || return 1
-  curl --noproxy '*' --insecure --pinnedpubkey "$pin" --fail --silent --show-error "$@"
+  curl -q --noproxy '*' --insecure --pinnedpubkey "$pin" --fail --silent --show-error "$@"
 }

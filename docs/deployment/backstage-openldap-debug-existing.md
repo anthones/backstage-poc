@@ -320,6 +320,154 @@ to correct the observed `ENOTFOUND`.
 
 ## What to send back
 
+### Missing OIDC deployment layer: confirmed live configuration
+
+The running command loads only `app-config.yaml` and
+`/etc/backstage/app-config.vps.yaml`. The actual mounts are the release's
+`public` directory to `/published` and
+`/srv/poc/releases/<release_id>/app-config.vps.yaml` to
+`/etc/backstage/app-config.vps.yaml`. Compose also reports all four OIDC/session
+environment variables missing. Thus a successful standalone metadata fetch did
+not establish that Backstage's app was configured for OIDC.
+
+On the **VPS**, the files are `/etc/poc/app-config.vps.yaml` and
+`/etc/poc/app-config.oidc.yaml`. These are host paths. The current container's
+`/etc/backstage` mount targets are valid and need not exist on the host. Leave
+the deployed release's VPS-config mount alone; add only the OIDC layer.
+
+Find the protected OIDC env file saved by the actual installed helper, without
+printing its contents:
+
+```bash
+sudo python3 -c 'import runpy; print(runpy.run_path("/srv/acme-identity/configure-keycloak-pilot.py")["OIDC_ENV"])'
+```
+
+Create `/etc/poc/compose.oidc-config-repair.yaml` using
+[`compose.oidc-config-repair.yaml`](examples/ldap/compose.oidc-config-repair.yaml).
+Replace its env-file placeholder with the printed absolute path. It adds the
+protected raw env file, selects `auth.environment=production`, retains the
+private discovery URL already tested for realm `backstage`, mounts the actual
+host OIDC config at `/etc/backstage/app-config.oidc.yaml`, and adds its final
+`--config` argument. It inherits the base image and existing release mounts.
+It contains no actual passwords or client/session secret values.
+
+Before changing the wrapper, validate the final composed environment/command:
+
+```bash
+set -o pipefail
+sudo /usr/local/sbin/acme-compose -f /etc/poc/compose.oidc-config-repair.yaml config --format json \
+  | python3 -c '
+import json, sys
+service = json.load(sys.stdin)["services"]["backstage"]
+env = service.get("environment", {})
+required = ["AUTH_OIDC_METADATA_URL", "AUTH_OIDC_CLIENT_ID", "AUTH_OIDC_CLIENT_SECRET", "AUTH_SESSION_SECRET"]
+missing = [key for key in required if not env.get(key)]
+if missing:
+    raise SystemExit("Missing: " + ", ".join(missing))
+if service.get("command", [])[-2:] != ["--config", "/etc/backstage/app-config.oidc.yaml"]:
+    raise SystemExit("OIDC config is not the final startup layer")
+print("OIDC config preflight: PASS")
+'
+```
+
+Only after PASS, retain the original wrapper and edit its existing Compose
+invocation to include `-f /etc/poc/compose.oidc-config-repair.yaml` before the
+existing `"$@"`. Preserve all original project, env and base-file arguments:
+
+```bash
+sudo cp -p -n /usr/local/sbin/acme-compose /usr/local/sbin/acme-compose.before-oidc-config-repair
+sudo nano /usr/local/sbin/acme-compose
+sudo /usr/local/sbin/acme-compose config --quiet &&
+sudo /usr/local/sbin/acme-compose up -d --no-deps --no-build --pull never --force-recreate backstage
+```
+
+Open a fresh browser session and test Company account. This configuration-only
+repair requires no Backstage compilation or changes to Keycloak, Kiwi, Caddy or
+PostgreSQL. If startup fails, inspect the precise error and restore the saved
+wrapper to recover the previous configuration; do not remove application data.
+
+### Live-session corrections: realm, installed helper and LDAP relay
+
+The actual application realm is **`backstage`**, not the original examples'
+`acmesecure`. The operator's installed helper is
+`/srv/acme-identity/configure-keycloak-pilot.py`; `POC_TOOLS_DIR` is not available
+on that server. For unknown source/helper paths, use an explicit placeholder
+rather than assuming the exported-profile layout. Historical commands above
+retain the original recipe's realm; use the actual realm for live operations.
+
+The imported user's `federationLink` matches its enabled LDAP provider, but the
+user is reported disabled. Logs identified failed federated validation caused
+by LDAPS `SSLHandshakeException` / `PKIX path building failed`. This result
+does not justify setting the user's enabled flag. The directory connection
+must be repaired first.
+
+Both `keycloak` and `ldap-relay` are running. The relay exposes
+`127.0.0.1:11389`, and an anonymous search through that listener returned the
+correct user DN, UID and `entryUUID`. Before changing the provider, check the
+relay service name from Keycloak's own container:
+
+```bash
+sudo timeout 10s /usr/local/sbin/identity-compose exec -T keycloak \
+  bash -ec 'exec 3<>/dev/tcp/ldap-relay/1389; printf "Keycloak to LDAP relay: TCP PASS\n"; exec 3<&-; exec 3>&-'
+```
+
+After TCP PASS, preserve the installed helper and edit it in place:
+
+```bash
+sudo cp -p -n /srv/acme-identity/configure-keycloak-pilot.py /srv/acme-identity/configure-keycloak-pilot.py.before-ldap-relay
+sudo nano /srv/acme-identity/configure-keycloak-pilot.py
+```
+
+In its older `configure()` function, replace the entire block that reads
+`LDAP_URL` from Kiwi and validates it as `ldaps://` (through the `endpoint.port`
+line) with:
+
+```python
+    ldap_url = "ldap://ldap-relay:1389"
+```
+
+In that function's provider `config` dictionary, explicitly add:
+
+```python
+        "startTls": "false",
+```
+
+Keep `"connectionUrl": ldap_url`, realm `backstage`, the provider's existing
+name, UID filter, UUID and name mappings, and all other settings. TLS/pinning
+to the real LDAP peer occurs at the relay, so Keycloak must not initiate a
+second StartTLS handshake on the private relay hop. Kiwi is unchanged.
+
+```bash
+sudo python3 -m py_compile /srv/acme-identity/configure-keycloak-pilot.py &&
+sudo python3 /srv/acme-identity/configure-keycloak-pilot.py configure
+```
+
+Use the same approved UID. The existing helper upserts its named provider, so
+it preserves the provider ID rather than deleting/recreating the user. The
+local compatibility check exercised the modified original helper twice and
+verified stable provider ID/session secret; actual Keycloak-to-relay validation
+and the complete browser sign-in still require live acceptance. Share the
+resulting PASS or precise error before changing any user-enabled flag.
+
+### Confirmed 13 December: HTTPS probe pin mismatch resolved
+
+The subsequent exported-profile workflow failed with curl error 90. Comparing
+the two certificates found a stored `CA:TRUE` certificate (`CN=local`) versus
+a served leaf issued by `Caddy Local Authority - ECC Intermediate`. Their
+public keys differ. Strict curl validation using the local Caddy root at
+`/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt` returned
+**HTTP 200**. Its subject/issuer were `CN=Caddy Local Authority - 2026 ECC Root`.
+This corrects the earlier blanket assumption about HTTPS using the LDAP CA.
+
+The current `poc_https` helper supports `POC_HTTPS_CA_CERT`: when set, it uses
+strict chain/hostname validation with that CA and no leaf pin or `--insecure`.
+See [the corrected certificate section](backstage-openldap-resume.md#2-separate-ldap-transport-and-https-trust)
+for the exact shell update. This is a VPS HTTPS discovery checkpoint, not yet
+evidence of Backstage container trust, browser trust or successful LDAP sign-in.
+No identity service recreation, LDAP change or database change is needed for
+this helper correction. The historical material-change table above records the
+earlier commit's pin recipe; the verified Caddy-root mode supersedes it here.
+
 Send the outputs from sections 1–3, excluding raw env files, tokens, client
 secrets and unreviewed logs. They distinguish the configured host, the intended
 mapping, the actual container mapping/network, and Keycloak availability. The

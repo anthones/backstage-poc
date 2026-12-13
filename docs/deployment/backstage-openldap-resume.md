@@ -1,6 +1,6 @@
 # Resume Backstage OpenLDAP sign-in — configurable PoC
 
-Updated 9 December 2026. This replaces the earlier resume recipe's assumptions.
+Updated 13 December 2026. This replaces the earlier resume recipe's assumptions.
 The PostgreSQL identity role/database were created without errors. Keycloak
 startup/federation and Backstage OIDC cutover are not yet confirmed. Kiwi login,
 sessions, custom form, blocked reset/registration and static assets have passed.
@@ -54,7 +54,8 @@ Important values to fill:
 | `POC_KIWI_COMPOSE`, `POC_KIWI_SERVICE`, `POC_KIWI_NETWORK`, `POC_KIWI_MANAGE` | Actual Kiwi wrapper/service/network and manage.py path inside its image |
 | `POC_KIWI_DIR`, `POC_KIWI_SETTINGS`, `POC_KIWI_ENV`, `POC_KIWI_ENV_COMPOSE` | Actual Kiwi files |
 | `POC_LDAP_URL`, `POC_LDAP_USER_BASE`, `POC_LDAP_ADMIN_BASE` | Upstream LDAPS URL, common user search base and optional other admin base |
-| `POC_LDAP_PIN_CERT`, `POC_HTTPS_PIN_CERT` | Trusted current **server leaf** certificates used for pinning, not merely their CA |
+| `POC_LDAP_PIN_CERT` | Trusted current LDAP **server leaf** used for pinning |
+| `POC_HTTPS_CA_CERT`, `POC_HTTPS_PIN_CERT` | Prefer the verified HTTPS root CA; a leaf pin is used only if the CA variable is empty |
 | `POC_PILOT_UID`, `POC_APP_ADMIN_UIDS`, `POC_LDAP_ADMIN_UIDS` | Approved ordinary UID and space-separated personal application/directory administrator UIDs |
 | `POC_LDAP_ADMIN_GROUP_DN`, `POC_LDAP_ADMIN_GROUP_ATTRIBUTE` | Optional real directory-admin group and `member`, `uniqueMember` or `memberUid` |
 
@@ -76,13 +77,19 @@ a saved copy of it. If you already activated the old resume guide's OIDC wrapper
 set `POC_ORIGINAL_BACKSTAGE_COMPOSE` to its saved **pre-OIDC** wrapper first. The
 renderer refuses to snapshot a wrapper that already names the same OIDC layer.
 
-## 2. Certificate workaround for both LDAPS and HTTPS
+## 2. Separate LDAP transport and HTTPS trust
 
-The existing self-signed CA is not being replaced or reissued. “Lacking X.509”
-is not a precise defect description: the working TLS certificate is X.509, but
-may lack extensions or constraints required by stricter validation. The exact
-validation error is still unconfirmed. This recipe does not depend on identifying
-that missing extension or persuading NetOps to correct it.
+The legacy directory CA is not being replaced or reissued. Its exact validation
+constraint remains unconfirmed. The earlier report also attributed HTTPS to that
+CA, but the **13 December live check corrected that assumption for the local
+Caddy listener**: its leaf is issued by `Caddy Local Authority - ECC Intermediate`.
+Strict curl verification with Caddy's own root returned **HTTP 200**.
+
+The old `/etc/acme-identity/https-server.pem` held a different `CA:TRUE`
+certificate (`CN=local`), so its public key could not match the served leaf.
+Use the verified Caddy root for this HTTPS endpoint. A self-signed root does
+not itself require disabled chain/hostname verification. Other TLS endpoints,
+including LDAP, keep their separate trust configuration.
 
 It uses three explicit boundaries:
 
@@ -97,24 +104,65 @@ It uses three explicit boundaries:
    issuer/browser authorization URLs HTTPS while token/user-info/JWKS URLs use
    that internal route. No global Node/Java TLS-validation disable is used.
 3. **Browser HTTPS and VPS HTTPS probes:** preserve the existing certificate.
-   Use the existing managed browser workaround, or the isolated browser SPKI-pin
-   method in section 9. `poc_https` uses curl `--insecure` **together with** a
-   required pinned public key; a bare `curl -k` is not the final check.
+   When `POC_HTTPS_CA_CERT` is set, `poc_https` uses strict curl `--cacert`
+   verification, including hostname and expiry checks. A failed CA check stops
+   the request; it does not fall back to pin mode. Caddy's automatically renewed
+   leaf certificates do not need repeated pin updates. Browsers need the same
+   Caddy root trusted in their own approved trust store; the VPS curl test does
+   not configure browser trust. The isolated browser SPKI method in section 9
+   remains an alternative only for endpoints whose CA cannot be validated.
+   If `POC_HTTPS_CA_CERT` is deliberately empty, the helper retains the scoped
+   `--insecure` plus mandatory leaf-key pin mode for those other endpoints.
 
 This intentionally trusts the same-host Docker network for internal OIDC tokens
 and client secrets. Do not extend those plaintext routes over a LAN or the
 Internet. JWT signature/issuer validation remains enabled. Chain/extension
-compliance is not being claimed; pins must be updated deliberately if peers
-rotate. Inspect certificate expiry separately.
+compliance for the legacy LDAP chain is not being claimed; its pins must be
+updated deliberately if peers rotate. HTTPS CA mode validates the chain normally.
+Inspect certificate expiry separately.
 [stunnel peer pinning](https://www.stunnel.org/auth.html#certificate-pinning),
 [curl pinning independent of insecure mode](https://curl.se/docs/manpage.html#--pinnedpubkey),
 [Keycloak private backchannels](https://www.keycloak.org/server/hostname#_utilizing_an_internal_url_for_communication_among_clients).
 
-### Obtain the actual leaf pins
+### Verify the Caddy HTTPS root (confirmed on this VPS)
+
+The default Debian system-service path below was verified on 13 December. Set
+`POC_HTTPS_CA_CERT` to that path in your existing operator profile; retain all
+other actual paths and values. Do not overwrite your profile with the template.
+
+```bash
+export POC_HTTPS_CA_CERT='/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt'
+poc_sudo openssl x509 -in "$POC_HTTPS_CA_CERT" -noout -subject -issuer -dates -fingerprint -sha256
+```
+
+Both subject and issuer were `CN=Caddy Local Authority - 2026 ECC Root`.
+The public root certificate comes from the SSH-authenticated server's Caddy
+storage; no private key is copied. Re-source the **updated** `poc-common.sh`
+after transferring it to the VPS. The CA-aware helper uses sudo to read Caddy's
+protected storage and runs curl with `-q` to ignore ambient curl configuration.
+For an immediate fix before transferring updates, replace only `poc_https` in
+your current shell with:
+
+```bash
+poc_https() {
+  poc_sudo curl -q --noproxy '*' \
+    --cacert "${POC_HTTPS_CA_CERT:?Set the verified HTTPS CA path}" \
+    --fail --silent --show-error "$@"
+}
+```
+
+Persist the export in `$HOME/backstage-poc.env.sh` and the function in the actual
+`POC_TOOLS_DIR/poc-common.sh`, or transfer the updated companion which supports
+both CA and explicitly selected pin mode. Existing pin files are not used in
+CA mode. Do not rerun identity installation merely to update this shell helper.
+[Caddy local CA documentation](https://caddyserver.com/docs/automatic-https#local-https).
+
+### Obtain the LDAP leaf pin (and optional legacy HTTPS pin)
 
 If current server leaf certificates are already available from a trusted working
-installation, copy those public certificates to the two selected pin paths.
-Do not copy private keys. A CA certificate alone is not a server-leaf pin unless
+installation, copy the LDAP public leaf certificate to its selected pin path.
+Use the HTTPS leaf path only for an endpoint using explicit pin mode. Do not
+copy private keys. A CA certificate alone is not a server-leaf pin unless
 that exact certificate is what the service presents.
 
 You can capture candidates with the following commands. An unverified network
@@ -137,6 +185,13 @@ After checking that fingerprint against the trusted existing service:
 ```bash
 poc_sudo install -d -m 0700 "$POC_IDENTITY_CONFIG_DIR"
 poc_sudo install -m 0644 "$HOME/ldap-server.candidate.pem" "$POC_LDAP_PIN_CERT"
+```
+
+For the verified Caddy-root setup, **skip this next block**. It is only for
+another HTTPS endpoint whose CA cannot be validated and for which you have
+explicitly set `POC_HTTPS_CA_CERT=''`:
+
+```bash
 openssl s_client -connect "127.0.0.1:$POC_HTTPS_LOCAL_PORT" -servername "$POC_BACKSTAGE_HOST" \
   -showcerts </dev/null 2>/dev/null | openssl x509 -outform PEM > "$HOME/https-server.candidate.pem"
 openssl x509 -in "$HOME/https-server.candidate.pem" -noout -subject -dates -fingerprint -sha256
@@ -491,7 +546,8 @@ poc_sudo docker stats --no-stream
 ```
 
 Use a fresh browser session from an allowlisted network. Keep the existing
-working browser certificate workaround if already configured. If the browser
+working browser certificate workaround if already configured. For the confirmed Caddy endpoint, trust its verified root certificate through
+your approved browser/OS procedure. If a different endpoint
 rejects the non-correctable CA, an isolated Chrome/Chromium PoC profile can use
 an **SPKI allowlist for the known HTTPS server key**, rather than a global
 certificate-error disable. On your workstation, obtain the public HTTPS peer
@@ -594,6 +650,7 @@ python3 "$POC_REPO_DIR/scripts/test_keycloak_pilot_helper.py"
 | --- | --- |
 | Missing POC variable / wrong path | Edit saved profile once; source it and `poc-common.sh`; use `poc_sudo` so values cross sudo |
 | Peer rejected | Actual LDAP server leaf pin, endpoint, deliberate rotation, readable pin; do not substitute just the CA |
+| curl error 90 on HTTPS | Compare stored/served keys; on this VPS select `POC_HTTPS_CA_CERT` for the verified Caddy root and use the updated helper |
 | Node goes to public HTTPS token URL | `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`, internal metadata URL, all token/user-info/JWKS endpoint origins |
 | Browser certificate error | Existing managed exception or isolated server-key SPKI profile; not global bypass |
 | 403 Access restricted | Actual browser/VPN source versus Caddy gate; neither TLS pinning nor LDAP changes it |

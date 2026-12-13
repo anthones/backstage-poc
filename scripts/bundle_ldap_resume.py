@@ -10,6 +10,7 @@ FILES = [
     'docs/deployment/kiwitcms-ldap.md',
     'docs/deployment/examples/ldap/poc.env.sh.example',
     'docs/deployment/examples/ldap/poc-common.sh',
+    'docs/deployment/examples/ldap/compose.oidc-config-repair.yaml',
     'docs/deployment/examples/ldap/configure-poc-runtime.py',
     'docs/deployment/examples/ldap/start-keycloak-shared.sh',
     'docs/deployment/examples/ldap/configure-keycloak-pilot.py',
