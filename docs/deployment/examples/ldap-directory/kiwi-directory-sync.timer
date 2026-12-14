@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Kiwi directory profiles and memberships
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=120
+Persistent=true
+Unit=kiwi-directory-sync.service
+
+[Install]
+WantedBy=timers.target

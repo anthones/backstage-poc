@@ -1,5 +1,13 @@
 # Resume Kiwi OpenLDAP: legacy certificates and administrators
 
+For approved rollout beyond the pilot, use the combined
+[full-directory synchronization guide](ldap-full-directory-sync.md) for Kiwi
+profiles/groups, Keycloak and Backstage catalog identities.
+
+Use the [administrator checklist](ldap-admin-checklist.md) for literal-path,
+per-person grants on either platform and an explanation of Kiwi's Grappelli
+admin login screen.
+
 Updated 9 December 2026. The deployed instance has passed LDAP authentication,
 form submission, CSRF, sessions, dashboard and static-file checks. Registration
 and password-reset routes return 404; one dead reset link outside the form is

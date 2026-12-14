@@ -1,5 +1,12 @@
 # Resume Backstage OpenLDAP sign-in — configurable PoC
 
+After pilot acceptance, continue with [full-directory synchronization](ldap-full-directory-sync.md).
+The pilot configuration helper intentionally restricts users and should not be
+rerun after the full-directory migration.
+
+The [administrator checklist](ldap-admin-checklist.md) covers grants and
+revocation for both the working pilot and the full-directory deployment.
+
 Updated 13 December 2026. This replaces the earlier resume recipe's assumptions.
 The PostgreSQL identity role/database were created without errors. Keycloak
 startup/federation and Backstage OIDC cutover are not yet confirmed. Kiwi login,

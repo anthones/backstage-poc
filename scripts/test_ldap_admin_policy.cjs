@@ -26,7 +26,7 @@ vm.runInNewContext(compiled, sandbox);
 const { LdapAdminPolicy } = sandbox.exports;
 async function main() {
   const policy = new LdapAdminPolicy({
-    getUserInfo: async credentials => ({ ownershipEntityRefs: credentials.groups }),
+    getUserInfo: async credentials => ({ userEntityRef: credentials.ref, ownershipEntityRefs: credentials.groups }),
   }, 'group:corporate/ldap-admins');
   const request = action => ({ permission: { attributes: { action } } });
   const admin = { credentials: { groups: ['group:corporate/ldap-admins'] } };
@@ -37,6 +37,11 @@ async function main() {
     assert.equal((await policy.handle(request(action), normal)).result, 'DENY');
     assert.equal((await policy.handle(request(action), admin)).result, 'ALLOW');
   }
+  const expanded = new LdapAdminPolicy({getUserInfo:async c=>({userEntityRef:c.ref,ownershipEntityRefs:c.groups})},
+    'group:corporate/ldap-admins',['user:corporate/operator'],['group:directory/approved-group']);
+  assert.equal((await expanded.handle(request('update'),{credentials:{ref:'user:corporate/operator',groups:[]}})).result,'ALLOW');
+  assert.equal((await expanded.handle(request('update'),{credentials:{ref:'user:corporate/normal',groups:['group:directory/approved-group']}})).result,'ALLOW');
+  assert.equal((await expanded.handle(request('update'),{credentials:{ref:'user:corporate/normal',groups:['group:directory/ldap-admins']}})).result,'DENY');
   console.log('LDAP admin policy: service reads, normal-user denial and admin grants PASS');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

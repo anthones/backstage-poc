@@ -1,0 +1,20 @@
+{
+  "realm": "backstage",
+  "keycloak_helper": "/srv/acme-identity/configure-keycloak-pilot.py",
+  "keycloak_provider_id": "REPLACE_WITH_EXISTING_LDAP_PROVIDER_ID",
+  "user_base": "dc=ntp,dc=local",
+  "user_filter": "(&(objectClass=inetOrgPerson)(uid=*))",
+  "group_base": "dc=ntp,dc=local",
+  "group_filter": "(|(objectClass=groupOfNames)(objectClass=groupOfUniqueNames)(objectClass=posixGroup))",
+  "page_size": 200,
+  "minimum_users": 1,
+  "minimum_groups": 1,
+  "maximum_users": 10000,
+  "maximum_groups": 5000,
+  "maximum_drop_fraction": 0.2,
+  "flatten_nested_kiwi_groups": false,
+  "backstage_admin_uids": ["REPLACE_WITH_APPROVED_ADMIN_UID"],
+  "backstage_admin_group_uuids": [],
+  "backstage_image": "local/backstage-directory:full-ldap-20261214",
+  "keycloak_full_sync_seconds": 3600
+}

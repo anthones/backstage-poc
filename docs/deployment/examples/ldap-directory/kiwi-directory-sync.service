@@ -1,0 +1,11 @@
+[Unit]
+Description=Synchronize approved OpenLDAP users and groups into Kiwi
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/local/sbin/sync-kiwi-directory --apply
+TimeoutStartSec=15min

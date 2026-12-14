@@ -139,6 +139,14 @@ For a server still following the earlier fixed-path recipe, use the
 [existing-deployment OIDC debug session](docs/deployment/backstage-openldap-debug-existing.md)
 before migrating; it includes the material changes since that recipe.
 
+After pilot acceptance, use the [full-directory LDAP sync guide](docs/deployment/ldap-full-directory-sync.md)
+to expand Keycloak, Backstage catalog identities, and Kiwi users/groups using
+the working relay. It covers all three OpenLDAP group membership formats,
+scheduled refreshes, administrator boundaries and offboarding.
+Use the [LDAP administrator checklist](docs/deployment/ldap-admin-checklist.md)
+for per-person Kiwi/Backstage grants, verification and revocation; it also
+explains Kiwi's Grappelli admin login screen.
+
 To add Kiwi TCMS as the second application on that server, use the
 [Kiwi TCMS deployment guide](docs/deployment/deploy_debian.md). It reuses the
 completed Backstage server setup and Caddy proxy.
