@@ -1,12 +1,10 @@
 # Resume Kiwi OpenLDAP: legacy certificates and administrators
 
-For approved rollout beyond the pilot, use the combined
-[full-directory synchronization guide](ldap-full-directory-sync.md) for Kiwi
-profiles/groups, Keycloak and Backstage catalog identities.
-
-Use the [administrator checklist](ldap-admin-checklist.md) for literal-path,
-per-person grants on either platform and an explanation of Kiwi's Grappelli
-admin login screen.
+Backstage now uses the [production guide](backstage.md). This file remains a
+Kiwi transition runbook pending its own consolidation. Preserve Kiwi and its
+existing relay. Do not rerun the old Backstage/Keycloak runtime setup after the
+production cutover; it can restart retired containers on the same ports.
+The [Kiwi administrator checklist](ldap-admin-checklist.md) remains applicable.
 
 Updated 9 December 2026. The deployed instance has passed LDAP authentication,
 form submission, CSRF, sessions, dashboard and static-file checks. Registration
@@ -19,7 +17,9 @@ No AWS account, Restic setup or backup job is invoked here.
 ## 1. Use the shared exported operator configuration
 
 Use the same edited `poc.env.sh.example` profile as the
-[Backstage resume guide](backstage-openldap-resume.md#1-export-your-actual-paths-and-service-names-once).
+existing `poc.env.sh` operator profile used for Kiwi. Its example remains at
+`docs/deployment/examples/ldap/poc.env.sh.example`; do not use it to configure
+the new Backstage deployment.
 Copy it to your operator home and enter actual paths, wrapper/service names,
 networks, URLs, search bases and personal admin UIDs **once**. It contains no
 passwords. On each SSH reconnect:
@@ -136,7 +136,9 @@ Kiwi login. Administrators outside `ou=users` are supported through the common
 `POC_LDAP_USER_BASE` or an additional `POC_LDAP_ADMIN_BASE`; do not assume their
 accounts are absent merely because they were not under the old narrow base.
 
-Run the shared read-only directory resolver from Backstage guide section 5.
+Use the retained read-only `resolve-directory-users.py` through Kiwi’s existing
+Django shell and operator profile; it is independent of the new Backstage
+production guide.
 It supports direct `member`, `uniqueMember` and `memberUid` group membership,
 resolves actual UIDs/DNs, rejects missing/ambiguous people, and saves the reviewed
 JSON list at `POC_IDENTITIES_FILE`. Do not fabricate a local user for a bind DN.

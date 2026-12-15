@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+release=$(readlink -e /srv/backstage/current)
+case "$release" in
+  /srv/backstage/releases/[0-9][0-9][0-9][0-9]) ;;
+  *) printf 'No valid active Backstage release\n' >&2; exit 1 ;;
+esac
+exec docker compose --project-name backstage --project-directory "$release" \
+  --env-file /etc/backstage/secrets.env -f "$release/compose.yaml" "$@"

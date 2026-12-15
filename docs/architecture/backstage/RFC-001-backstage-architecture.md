@@ -1,5 +1,9 @@
 # Backstage: Architecture proposal (RFC-001)
 
+Historical proposal. The [production guide](../../deployment/backstage.md)
+defines the implemented LDAP/OIDC deployment and replaces earlier deployment
+and sign-in options here; this RFC does not supply operating instructions.
+
 [Overview](README.md) · [Terms](../../../CONTEXT.md)
 
 ## 1. Purpose and approval

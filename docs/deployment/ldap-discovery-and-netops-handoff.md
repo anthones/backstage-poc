@@ -3,7 +3,7 @@
 Use this worksheet after receiving access to the company's self-hosted LDAP
 Account Manager (LAM). It supplies the inputs for the
 [LDAP-only Kiwi deployment](deploy_debian.md) and, separately, the
-[Backstage identity integration](ldap-authentication.md).
+[Backstage identity integration](backstage.md).
 
 Confirmed by the operator on 3 December 2026: the directory is **OpenLDAP,
 without Samba4**, uses self-signed certificate chains, and an LDAPS search from
@@ -24,7 +24,7 @@ its subject/issuer are `CN=Caddy Local Authority - 2026 ECC Root`. The earlier
 HTTPS pin file contained a different `CA:TRUE` certificate (`CN=local`), causing
 curl error 90. Use Caddy root trust for this listener; other endpoints require
 their own evidence. The legacy LDAPS defect remains unconfirmed and unchanged.
-The [Backstage resume guide](backstage-openldap-resume.md) retains the peer-pinned
+The [Backstage production guide](backstage.md) retains the peer-pinned
 LDAP relay and private same-host OIDC recipe; it now supports strict HTTPS CA
 verification for the proven Caddy chain. It requires no CA reissuance or AWS.
 
@@ -204,6 +204,6 @@ The helper's package path is `tcms.kiwi_auth.ldap`; remove the old AD UPN format
 Keep the established LDAP-only/no-SMTP/no-email-activation policy.
 
 For Backstage, use the confirmed directory through an existing OIDC identity
-provider or the [documented Keycloak path](ldap-authentication.md).
+provider or the [documented Keycloak path](backstage.md).
 LAM access supplies directory-management access; it does not itself complete
 either application's authentication integration.

@@ -28,9 +28,6 @@ def validate(config):
     for kind in ('users', 'groups'):
         if not 0 <= config['minimum_' + kind] <= config['maximum_' + kind]:
             raise ValueError('Invalid inventory count limits')
-    for key in ('backstage_admin_uids', 'backstage_admin_group_uuids'):
-        if not isinstance(config.get(key), list) or any(not isinstance(item, str) for item in config[key]):
-            raise ValueError(key + ' must be an array of strings')
     if not isinstance(config.get('flatten_nested_kiwi_groups'), bool):
         raise ValueError('flatten_nested_kiwi_groups must be a JSON boolean')
     return config

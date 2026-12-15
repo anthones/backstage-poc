@@ -1,0 +1,146 @@
+{
+  "services": {
+    "postgres": {
+      "image": "postgres:17-trixie",
+      "environment": {
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "${POSTGRES_ADMIN_PASSWORD:?Fill central settings}",
+        "BACKSTAGE_DB_PASSWORD": "${BACKSTAGE_DB_PASSWORD:?Fill central settings}",
+        "KEYCLOAK_DB_PASSWORD": "${KEYCLOAK_DB_PASSWORD:?Fill central settings}"
+      },
+      "volumes": [
+        "postgres-data:/var/lib/postgresql/data",
+        "./postgres-init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -h 127.0.0.1 -U postgres -d postgres"
+        ],
+        "interval": "5s",
+        "timeout": "5s",
+        "retries": 30
+      },
+      "networks": [
+        "data"
+      ],
+      "mem_limit": "384m",
+      "restart": "unless-stopped"
+    },
+    "ldap-relay": {
+      "image": "local/backstage-ldap-relay:debian13",
+      "user": "65534:65534",
+      "volumes": [
+        "./stunnel.conf:/etc/stunnel/stunnel.conf:ro",
+        "/etc/backstage/certs/ldap-server.pem:/pins/server.pem:ro"
+      ],
+      "ports": [
+        "127.0.0.1:12389:1389"
+      ],
+      "networks": [
+        "directory"
+      ],
+      "mem_limit": "64m",
+      "init": true,
+      "restart": "unless-stopped"
+    },
+    "keycloak": {
+      "image": "${KEYCLOAK_IMAGE:?Preserve installed version}",
+      "command": [
+        "start",
+        "--cache=local"
+      ],
+      "environment": {
+        "KC_DB": "postgres",
+        "KC_DB_URL": "jdbc:postgresql://postgres:5432/keycloak",
+        "KC_DB_USERNAME": "keycloak",
+        "KC_DB_PASSWORD": "${KEYCLOAK_DB_PASSWORD:?Fill central settings}",
+        "KC_DB_POOL_INITIAL_SIZE": "1",
+        "KC_DB_POOL_MIN_SIZE": "1",
+        "KC_DB_POOL_MAX_SIZE": "5",
+        "KC_HTTP_ENABLED": "true",
+        "KC_HTTP_RELATIVE_PATH": "/sso",
+        "KC_HOSTNAME": "${BACKSTAGE_ORIGIN}/sso",
+        "KC_HOSTNAME_BACKCHANNEL_DYNAMIC": "true",
+        "KC_PROXY_HEADERS": "xforwarded",
+        "JAVA_OPTS_KC_HEAP": "-Xms128m -Xmx512m"
+      },
+      "ports": [
+        "127.0.0.1:8180:8080"
+      ],
+      "networks": [
+        "data",
+        "directory",
+        "application"
+      ],
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy"
+        },
+        "ldap-relay": {
+          "condition": "service_started"
+        }
+      },
+      "mem_limit": "768m",
+      "init": true,
+      "restart": "unless-stopped"
+    },
+    "backstage": {
+      "image": "local/backstage:0001",
+      "command": [
+        "node",
+        "packages/backend",
+        "--config",
+        "app-config.yaml",
+        "--config",
+        "/etc/backstage/app-config.runtime.yaml"
+      ],
+      "environment": {
+        "NODE_ENV": "production",
+        "NODE_OPTIONS": "--no-node-snapshot --max-old-space-size=768",
+        "BACKSTAGE_DB_PASSWORD": "${BACKSTAGE_DB_PASSWORD:?Fill central settings}",
+        "AUTH_OIDC_CLIENT_ID": "${AUTH_OIDC_CLIENT_ID:?Preserve existing client}",
+        "AUTH_OIDC_CLIENT_SECRET": "${AUTH_OIDC_CLIENT_SECRET:?Preserve existing secret}",
+        "AUTH_SESSION_SECRET": "${AUTH_SESSION_SECRET:?Preserve existing secret}",
+        "GITLAB_TOKEN": "${GITLAB_TOKEN:?Fill central settings}",
+        "NODE_EXTRA_CA_CERTS": "/etc/backstage/caddy-root.crt"
+      },
+      "ports": [
+        "127.0.0.1:7007:7007"
+      ],
+      "volumes": [
+        "./app-config.runtime.yaml:/etc/backstage/app-config.runtime.yaml:ro",
+        "/etc/backstage/certs/caddy-root.crt:/etc/backstage/caddy-root.crt:ro",
+        "/srv/backstage/techdocs:/published/techdocs:ro"
+      ],
+      "networks": [
+        "application",
+        "data",
+        "directory"
+      ],
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy"
+        },
+        "keycloak": {
+          "condition": "service_started"
+        }
+      },
+      "init": true,
+      "mem_limit": "1g",
+      "restart": "unless-stopped"
+    }
+  },
+  "networks": {
+    "data": {
+      "internal": true
+    },
+    "directory": {},
+    "application": {}
+  },
+  "volumes": {
+    "postgres-data": {
+      "name": "backstage-postgres-data"
+    }
+  }
+}

@@ -19,7 +19,7 @@ const vendor = require(path.join(pkg, 'dist/ldap/vendors.cjs.js')).AEDirVendor;
 const errors = require('../backstage/node_modules/@backstage/errors');
 function load(name) {
   const source = fs.readFileSync(path.join(root,
-    'docs/deployment/examples/ldap-directory', name + '.ts.example'), 'utf8');
+    'backstage/packages/backend/src/modules', name + '.ts'), 'utf8');
   const compiled = ts.transpileModule(source, {compilerOptions: {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
   }}).outputText;
@@ -46,6 +46,13 @@ const bob = 'cn=BobRealName,ou=operators,dc=ntp,dc=local';
 const groupDN = n => `cn=Group${n},ou=groups,dc=ntp,dc=local`;
 const read = cfg => configs.readProviderConfigs(cfg);
 async function main() {
+  const {DefaultCatalogRulesEnforcer} = require('../backstage/node_modules/@backstage/plugin-catalog-backend/dist/ingestion/CatalogRules.cjs.js');
+  const {ConfigReader: RulesConfigReader} = require('../backstage/node_modules/@backstage/config');
+  const rules = DefaultCatalogRulesEnforcer.fromConfig(new RulesConfigReader(JSON.parse(
+    fs.readFileSync(path.join(root, 'backstage/app-config.yaml'), 'utf8'))));
+  assert.equal(rules.isAllowed({kind:'User'}, {type:'ldap',target:'//companyDirectory/cn%3DAlice'}), true);
+  assert.equal(rules.isAllowed({kind:'Group'}, {type:'url',target:'https://git.company.test/repo/catalog.yaml'}), false);
+  assert.equal(rules.isAllowed({kind:'User'}, {type:'ldap',target:'//unapproved/cn%3DAlice'}), false);
   // Real 0.12.10 parser + reader + reference resolver, with a fake transport.
   const {ConfigReader} = require('../backstage/node_modules/@backstage/config');
   const parsed = read(new ConfigReader({catalog: {providers: {ldapOrg: {test: {

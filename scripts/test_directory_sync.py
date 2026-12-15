@@ -14,8 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / 'docs/deployment/examples/ldap-directory'
 sys.path.insert(0, str(EXAMPLES))
 import directory_inventory as inventory
-import render_directory
-import configure_keycloak_directory as keycloak
 fixture = runpy.run_path(str(ROOT / 'scripts/test_kiwi_ldap_example.py'))
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -33,8 +31,7 @@ GROUP_DNS = ['cn=Engineers,' + BASE, 'cn=Reviewers,' + BASE, 'cn=Unix Users,' + 
 
 def config():
     data = json.loads((EXAMPLES / 'directory.example.json').read_text())
-    data.update(keycloak_provider_id='provider-id', backstage_admin_uids=['alice'],
-                user_filter='(&(objectClass=inetOrgPerson)(uid=*)(description=kiwi-approved))', page_size=1)
+    data.update(user_filter='(&(objectClass=inetOrgPerson)(uid=*)(description=kiwi-approved))', page_size=1)
     return inventory.validate(data)
 
 
@@ -165,50 +162,6 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(bob.is_staff)
         self.assertFalse(bob.is_superuser)
         self.assertFalse(bob.has_usable_password())
-
-
-class ConfigurationTests(unittest.TestCase):
-    def test_optional_keycloak_metadata_keeps_uid_required_and_other_profile_rules(self):
-        original = {'attributes': [
-            {'name': 'username', 'required': {'roles': ['user']}, 'permissions': {'view': ['user'], 'edit': ['user']}},
-            {'name': 'email', 'required': {'roles': ['user']}, 'validations': {'email': {}}, 'permissions': {'view': ['user']}},
-            {'name': 'custom', 'required': {'roles': ['admin']}}]}
-        modified = keycloak.optional_profile(original)
-        self.assertIn('required', modified['attributes'][0])
-        self.assertNotIn('required', modified['attributes'][1])
-        self.assertEqual(modified['attributes'][1]['validations'], {'email': {}})
-        self.assertEqual(modified['attributes'][0]['permissions']['edit'], ['admin'])
-        self.assertEqual(modified['attributes'][2], original['attributes'][2])
-        self.assertIn('required', original['attributes'][1])
-
-    def test_renderer_keeps_oidc_secrets_and_runtime_command(self):
-        cfg = config()
-        command = ['node', 'packages/backend', '--config', '/custom/oidc.yaml']
-        app, backstage, kiwi = render_directory.render(cfg, command)
-        self.assertIsNone(app['auth']['providers']['oidc']['production']['signIn'])
-        self.assertNotIn('secret', json.dumps(app).lower())
-        self.assertEqual(backstage['services']['backstage']['command'][:-2], command)
-        self.assertEqual(app['pocAccess']['adminUsers'], ['user:corporate/alice'])
-        self.assertEqual(kiwi['services']['web']['environment']['LDAP_REQUIRED_FILTER'], cfg['user_filter'])
-        self.assertEqual(app['catalog']['providers']['ldapOrg']['companyDirectory']['target'], 'ldap://ldap-relay:1389')
-
-    def test_keycloak_update_preserves_provider_and_unrelated_configuration(self):
-        cfg = config()
-        provider = {'id': 'provider-id', 'providerId': 'ldap', 'name': 'actual-company-openldap', 'config': {
-            'enabled': ['true'], 'editMode': ['READ_ONLY'], 'authType': ['none'],
-            'usernameLDAPAttribute': ['uid'], 'uuidLDAPAttribute': ['entryUUID'],
-            'connectionUrl': ['ldap://ldap-relay:1389'], 'customUserSearchFilter': ['(uid=alice)'],
-            'rdnLDAPAttribute': ['cn'], 'unrelated-setting': ['keep-me']}}
-        original = copy.deepcopy(provider)
-        result = keycloak.desired(provider, cfg)
-        self.assertEqual(provider, original)
-        self.assertEqual(result['id'], original['id'])
-        self.assertEqual(result['config']['unrelated-setting'], ['keep-me'])
-        self.assertEqual(result['config']['customUserSearchFilter'], [cfg['user_filter']])
-        self.assertNotIn('emailVerified', json.dumps(result))
-        provider['config']['connectionUrl'] = ['ldaps://directory:636']
-        with self.assertRaisesRegex(ValueError, 'relay'):
-            keycloak.desired(provider, cfg)
 
 
 if __name__ == '__main__':

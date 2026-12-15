@@ -1,5 +1,9 @@
 # Backstage adoption
 
+These documents preserve the earlier adoption proposal and its review context.
+Use the [Backstage production guide](../../deployment/backstage.md) for the
+current implementation, manual VPS workflow, identity and operating commands.
+
 **Status: Proposed. Review date: 2026-11-22. Proposed owner: InfraOps.**
 
 This proposal starts Backstage adoption. OpSec will assess a small PoC through self-managed GitLab.

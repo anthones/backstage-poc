@@ -1,7 +1,7 @@
 # Deploy LDAP-only Kiwi TCMS alongside Backstage
 
 This is the Markdown replacement for `deploy_debian.rst`. It assumes the
-[Backstage Debian VPS guide](debian-vps.md) has been completed successfully,
+[Backstage production guide](backstage.md) has been completed successfully,
 **except for every step concerning the unspecified "other project"**. Kiwi
 TCMS is that second project. The shared server already has the `deploy` SSH/sudo
 account, firewall, Docker Engine/Compose, bounded Docker logs, host Caddy,

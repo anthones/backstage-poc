@@ -1,4 +1,4 @@
-"""Offline checks for variable-driven legacy-TLS PoC configuration."""
+"""Offline checks for the retained Kiwi transition helper and HTTPS trust."""
 import contextlib
 import importlib.util
 import io
@@ -54,49 +54,8 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(self.patch_env.stop)
         Path(variables['KIWI_COMPOSE']).write_text('#!/bin/sh\nexec docker compose -f kiwi.yaml "$@"\n')
 
-    def render(self):
-        inspected = [{'Config': {'Cmd': ['node', 'custom-server', '--config', 'custom-base.yaml'],
-                                 'Image': 'local/old-portal:old'}, 'Image': 'sha256:old'}]
-        with patch.object(runtime.subprocess, 'run') as openssl, \
-             patch.object(runtime.subprocess, 'check_output', side_effect=['CID\n', json.dumps(inspected)]), \
-             patch.object(runtime, 'getpass', side_effect=['DB-SECRET', 'ADMIN-SECRET', 'ADMIN-SECRET']), \
-             contextlib.redirect_stdout(io.StringIO()) as output:
-            runtime.render()
-        self.assertNotIn('SECRET', output.getvalue())
-        return openssl
-
-    def test_custom_names_paths_and_pinned_relay(self):
-        openssl = self.render()
-        self.assertEqual(openssl.call_count, 2)
-        compose = json.loads((self.root / 'idp-dir/compose.yaml').read_text())
-        self.assertEqual(set(compose['services']), {'actual-idp', 'actual-tunnel'})
-        self.assertEqual(compose['services']['actual-idp']['environment']['KC_DB_URL'],
-                         'jdbc:postgresql://actual-db:5432/identity_store')
-        self.assertEqual(compose['services']['actual-idp']['environment']['KC_HOSTNAME_BACKCHANNEL_DYNAMIC'], 'true')
-        self.assertEqual(compose['services']['actual-idp']['ports'], ['127.0.0.1:18180:8080'])
-        self.assertEqual(compose['networks']['kiwi']['name'], 'real-kiwi-net')
-        tunnel = (self.root / 'idp-config/stunnel.conf').read_text()
-        self.assertIn('verifyPeer = yes', tunnel)
-        self.assertIn('verifyChain = no', tunnel)
-        self.assertIn('connect = directory.example.test:1636', tunnel)
-        self.assertNotIn('verifyPeer = no', tunnel)
-        auth_path = self.root / 'private/oidc.yaml'
-        self.assertTrue(json.loads(auth_path.read_text())['permission']['enabled'])
-        self.assertEqual(stat.S_IMODE(auth_path.stat().st_mode), 0o644)
-        self.assertEqual(stat.S_IMODE((self.root / 'private/idp.env').stat().st_mode), 0o600)
-        overlay = json.loads((self.root / 'oidc-layer.yaml').read_text())
-        portal = overlay['services']['actual-portal']
-        self.assertEqual(portal['command'][:4], ['node', 'custom-server', '--config', 'custom-base.yaml'])
-        self.assertEqual(portal['command'][-2:], ['--config', '/custom/config/oidc.yaml'])
-        self.assertNotIn('NODE_TLS_REJECT_UNAUTHORIZED', str(overlay))
-        with contextlib.redirect_stdout(io.StringIO()):
-            runtime.select(True)
-            self.assertIn('oidc-layer.yaml', self.original.read_text())
-            runtime.select(False)
-        self.assertIn('original.yaml', self.original.read_text())
-
     def test_kiwi_relay_preserves_existing_eligibility(self):
-        self.render()
+        (self.root / "state").mkdir()
         with contextlib.redirect_stdout(io.StringIO()):
             runtime.kiwi_relay()
         layer = json.loads((self.root / 'state/kiwi-relay.override.yaml').read_text())
@@ -106,12 +65,6 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(env['LDAP_SEARCH_BASE'], 'dc=example,dc=test')
         self.assertNotIn('LDAP_REQUIRED_FILTER', env)
 
-    def test_caddy_ca_mode_does_not_require_https_leaf_pin(self):
-        ca = str(self.root / 'Caddy root.crt')
-        with patch.dict(os.environ, POC_HTTPS_CA_CERT=ca, POC_HTTPS_PIN_CERT=''):
-            openssl = self.render()
-        self.assertEqual(openssl.call_args_list[1].args[0],
-                         ['openssl', 'x509', '-in', ca, '-noout'])
 
 
 class HTTPSHelperTests(unittest.TestCase):

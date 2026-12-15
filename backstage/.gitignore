@@ -29,6 +29,17 @@ node_modules/
 # dotenv environment variables file
 .env
 .env.test
+.env.*
+*.env
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.dump
+__pycache__/
+.venv/
+.pytest_cache/
 
 # Build output
 dist

@@ -1,4 +1,4 @@
-# LDAP administrator checklist: Kiwi and Backstage
+# Kiwi LDAP administrator checklist
 
 Use this after the LDAP pilot works. Commands run in **Bash over SSH on the
 VPS**. Known wrapper/service names are literal; replace `/PATH/TO/CHECKOUT`
@@ -145,114 +145,9 @@ existing profile and rerun. No local password or activation email is needed.
   are persistent grants: LDAP group sync does not set or automatically clear
   them. Repeat this reviewed per-person procedure for directory administrators.
 
-## 4. Grant Backstage administrator access
+## Backstage administration
 
-There is no separate Backstage administrator password or universal `/admin/`
-page. This repository's policy grants supported permissioned writes; each
-plugin exposes its own UI. It does not grant Keycloak administration.
-
-### After the full-directory rollout
-
-- [ ] Complete [the full-directory guide](ldap-full-directory-sync.md), including
-  deployment of the updated `ldapAdminPolicy` module, replacement of allow-all,
-  `permission.enabled: true`, and the UID sign-in resolver. Merely changing a
-  list in JSON cannot install a permission policy in an old backend image.
-- [ ] Confirm `user:corporate/<lowercase-uid>` exists in the catalog and the
-  person can sign in as an ordinary user through the existing LDAP federation.
-  If absent, resolve the scope/sync failure before granting rights.
-- [ ] Edit the shared scope and append the approved UID to
-  `backstage_admin_uids`, retaining existing approved administrators:
-
-```bash
-sudo nano /etc/poc/ldap-directory.json
-```
-
-For example, that field alone might become:
-
-```json
-"backstage_admin_uids": ["existing_admin", "new_admin"]
-```
-
-- [ ] Render and recreate only Backstage, using the wrapper already containing
-  the final directory Compose layer:
-
-```bash
-sudo python3 /srv/acme-identity/directory-sync/render_directory.py
-sudo /usr/local/sbin/acme-compose config --quiet && \
-  sudo /usr/local/sbin/acme-compose up -d --no-deps --no-build --pull never --force-recreate backstage
-```
-
-No rebuild, LDAP write, Keycloak role grant or rerun of the pilot helper's
-`configure` action is needed for subsequent list changes.
-
-- [ ] Have the person sign out/in. Their identity must remain
-  `user:corporate/<lowercase-uid>`. Verify a permissioned write, such as registering
-  a disposable test catalog Location, and confirm an ordinary user cannot do
-  the same write. Remove the disposable test entry afterwards. A successful
-  sign-in or an admin-looking label alone does not verify authorization.
-
-For group-based administration, put only approved imported group **entryUUIDs**
-in `backstage_admin_group_uuids`; the policy matches `group:directory/<uuid>`.
-Review the actual resolved membership, including any inherited group relations,
-then render/recreate and test with fresh sessions. Supported LDAP schemas are
-`member`, `uniqueMember` and `memberUid`. A group CN alone is not a grant.
-The legacy configured `pocAccess.adminGroup` also remains an authorization path;
-review its membership when auditing or revoking access.
-
-### If still on the working pilot
-
-The older policy authorizes membership of `group:corporate/ldap-admins` (or the
-actual configured `pocAccess.adminGroup`); it does not read the new UID lists.
-
-- [ ] Confirm the trusted admin policy is already deployed instead of allow-all.
-- [ ] For an **already onboarded** catalog/Keycloak user, update the maintained
-  admin Group document to include `user:corporate/<lowercase-uid>` in
-  `spec.members`, preserving other members. If the User source explicitly lists
-  `spec.memberOf`, keep its admin membership consistent too.
-- [ ] Update both the maintained source and the corresponding active published
-  catalog file; refresh that catalog source and verify the resulting membership
-  relation. Locate the active root with:
-
-```bash
-sudo docker inspect --format '{{range .Mounts}}{{if eq .Destination "/published"}}{{println .Source}}{{end}}{{end}}' \
-  "$(sudo /usr/local/sbin/acme-compose ps -q backstage)"
-```
-
-- [ ] Start a fresh sign-in and run the same admin/ordinary-user write checks.
-  If the person is not yet admitted by the pilot's one-user LDAP filter or does
-  not have a catalog User, complete full-directory onboarding first. This
-  checklist does not silently widen the pilot or fabricate a matching identity.
-  Once LDAP owns the User, use the full-directory procedure above; do not edit
-  generated LDAP User documents or rerun the pilot configuration action.
-
-## 5. Revoke and recheck
-
-- [ ] **Kiwi:** remove the two flags for the exact person:
-
-```bash
-read -r -p 'Personal UID whose Kiwi administrator flags should be removed: ' KIWI_ADMIN_UID
-export KIWI_ADMIN_UID
-sudo /usr/local/sbin/kiwi-compose exec -T -e KIWI_ADMIN_UID web /Kiwi/manage.py shell --no-imports -c '
-import os
-from django.contrib.auth import get_user_model
-user = get_user_model().objects.get(username=os.environ["KIWI_ADMIN_UID"].strip())
-user.is_staff = False
-user.is_superuser = False
-user.save(update_fields=["is_staff", "is_superuser"])
-print("Removed Kiwi administrator flags from:", user.get_username())
-'
-unset KIWI_ADMIN_UID
-```
-
-- [ ] **Backstage:** remove the UID list grant or relevant admin-group membership,
-  including any legacy `pocAccess.adminGroup` path; render/recreate for config
-  changes, or synchronize/refresh for membership changes. Check there is no
-  second authorization path retaining the rights.
-- [ ] Review Kiwi group/object permissions separately, and revoke sessions/tokens
-  under the established operator process when removing access. Existing
-  Backstage tokens can retain old ownership claims until revoked/expired; a
-  fresh-session check alone does not invalidate an older token.
-- [ ] Verify denied admin access while ordinary access remains as intended. For
-  departure/compromise, also apply the directory admission and application
-  disable/session-revocation procedure. Keep user PKs/history, and retain a
-  tested recovery administrator.
+Use the [production guide](backstage.md#administrator-access) for Backstage.
+Its policy and configuration replace the pilot's administrator-group procedure.
+For Kiwi revocation and verification use the
+[Kiwi LDAP runbook](kiwitcms-ldap.md#5-addpromote-approved-ldap-people-to-kiwi-administrator).

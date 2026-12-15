@@ -4,3 +4,14 @@ __pycache__/
 *.log
 .DS_Store
 .pytest_cache/
+# Runtime deployment material is never part of either source push.
+*.env
+.env*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.dump
+node_modules/
+dist-types/
