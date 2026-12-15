@@ -1,10 +1,11 @@
 """Capture the running deployment locally; create the single settings file."""
 import json
+import argparse
 from pathlib import Path
 import re
 import secrets
 import shutil
-from common import CONFIG, ENV, STATE, container, environment, output, private, require_root
+from common import CONFIG, ENV, STATE, container, environment, output, private, read_env, require_root
 
 
 def mount(item, target):
@@ -16,20 +17,39 @@ def mount(item, target):
 
 def main():
     require_root()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='Validate the edited central settings without changing services')
+    args = parser.parse_args()
+    if args.check:
+        from release import settings, relay_config
+        values = read_env()
+        settings(values)
+        relay_config(values)
+        print('Central settings validated; no containers or database changed')
+        return
     if ENV.exists() or (STATE / 'migration/legacy.json').exists():
         raise SystemExit('Preparation already exists; review it instead of replacing credentials/state')
+    if output('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=backstage'):
+        raise ValueError('The new backstage Compose project is already in use; inspect it before migration')
+    if 'backstage-postgres-data' in output('docker', 'volume', 'ls', '--quiet').splitlines():
+        raise ValueError('The new PostgreSQL volume already exists; do not initialize over existing data')
     app = container('/usr/local/sbin/acme-compose', 'backstage')
     database = container('/usr/local/sbin/acme-compose', 'postgres')
     identity = container('/usr/local/sbin/identity-compose', 'keycloak')
     relay = container('/usr/local/sbin/identity-compose', 'ldap-relay')
     app_env, db_env, identity_env = map(environment, (app, database, identity))
+    for item, port, expected in ((app, '7007/tcp', '7007'), (identity, '8080/tcp', '8180')):
+        bindings = item['NetworkSettings']['Ports'].get(port) or []
+        if not any(binding['HostPort'] == expected for binding in bindings):
+            raise ValueError('Existing upstream port differs from the Caddy-preserving cutover: ' + expected)
     jdbc = identity_env.get('KC_DB_URL', '')
     match = re.fullmatch(r'jdbc:postgresql://([^/:]+):5432/([A-Za-z0-9_]+)', jdbc)
     if not match or identity_env.get('KC_HTTP_RELATIVE_PATH') != '/sso':
         raise ValueError('Review the existing Keycloak database URL or /sso path before cutover')
     networks = database['NetworkSettings']['Networks']
+    shared = set(networks) & set(identity['NetworkSettings']['Networks'])
     if not any(match[1] in ([database['Name'].lstrip('/')] + (network.get('Aliases') or []))
-               for network in networks.values()):
+               for name, network in networks.items() if name in shared):
         raise ValueError('Existing Keycloak is not using the selected legacy PostgreSQL container')
     version = output('docker', 'exec', database['Id'], 'postgres', '--version')
     if not re.match(r'postgres \(PostgreSQL\) 17\.', version):
@@ -75,9 +95,8 @@ def main():
     ]
     inventory['retired'].append({'id': identity['Id'], 'image': identity['Image'],
                                  'name': identity['Name'].lstrip('/'), 'service': 'keycloak'})
-    private(STATE / 'migration/legacy.json', json.dumps(inventory, indent=2) + '\n')
     values = {
-        'BACKSTAGE_ORIGIN': app_env.get('BACKSTAGE_ORIGIN', 'https://REPLACE_BACKSTAGE_HOST'),
+        'BACKSTAGE_ORIGIN': app_env.get('BACKSTAGE_ORIGIN') or 'https://REPLACE_BACKSTAGE_HOST',
         'GITLAB_ORIGIN': 'https://REPLACE_GITLAB_HOST',
         'GITLAB_TOKEN': 'REPLACE_GITLAB_READ_TOKEN',
         'JIRA_ORIGIN': 'https://REPLACE_JIRA_HOST',
@@ -88,14 +107,15 @@ def main():
         'ADMIN_UIDS': 'REPLACE_FIRST_PERSONAL_ADMIN_UID', 'ADMIN_GROUP_UUIDS': '',
         'POSTGRES_ADMIN_PASSWORD': secrets.token_hex(32),
         'BACKSTAGE_DB_PASSWORD': secrets.token_hex(32), 'KEYCLOAK_DB_PASSWORD': secrets.token_hex(32),
-        'AUTH_OIDC_CLIENT_ID': app_env.get('AUTH_OIDC_CLIENT_ID', 'REPLACE_EXISTING_CLIENT_ID'),
-        'AUTH_OIDC_CLIENT_SECRET': app_env.get('AUTH_OIDC_CLIENT_SECRET', 'REPLACE_EXISTING_CLIENT_SECRET'),
-        'AUTH_SESSION_SECRET': app_env.get('AUTH_SESSION_SECRET', 'REPLACE_EXISTING_SESSION_SECRET'),
+        'AUTH_OIDC_CLIENT_ID': app_env.get('AUTH_OIDC_CLIENT_ID') or 'REPLACE_EXISTING_CLIENT_ID',
+        'AUTH_OIDC_CLIENT_SECRET': app_env.get('AUTH_OIDC_CLIENT_SECRET') or 'REPLACE_EXISTING_CLIENT_SECRET',
+        'AUTH_SESSION_SECRET': app_env.get('AUTH_SESSION_SECRET') or 'REPLACE_EXISTING_SESSION_SECRET',
         'KEYCLOAK_IMAGE': identity['Config']['Image'],
     }
     # Single-quoted dotenv values prevent dollar interpolation by Compose.
     if any("'" in value or '\n' in value or '\r' in value for value in values.values()):
         raise ValueError('Review unsupported quoting in existing configuration before continuing')
+    private(STATE / 'migration/legacy.json', json.dumps(inventory, indent=2) + '\n')
     private(ENV, ''.join(key + "='" + value + "'\n" for key, value in values.items()))
     print('Prepared /etc/backstage/secrets.env and private local migration records')
     print('Edit the REPLACE_ fields and review the LDAP admission scope; no containers changed')

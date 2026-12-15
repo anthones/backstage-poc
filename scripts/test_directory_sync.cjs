@@ -46,6 +46,16 @@ const bob = 'cn=BobRealName,ou=operators,dc=ntp,dc=local';
 const groupDN = n => `cn=Group${n},ou=groups,dc=ntp,dc=local`;
 const read = cfg => configs.readProviderConfigs(cfg);
 async function main() {
+  const {execFileSync} = require('node:child_process');
+  const production = JSON.parse(execFileSync('python3', ['-c', `
+import json, runpy
+test = runpy.run_path('scripts/test_backstage_deployment.py')
+print(json.dumps(test['release'].settings(test['values']())))
+`], {cwd:root,encoding:'utf8'}));
+  const {computePgPluginConfig} = require('../backstage/node_modules/@backstage/backend-defaults/dist/entrypoints/database/connectors/postgres.cjs.js');
+  const {ConfigReader: PgConfigReader} = require('../backstage/node_modules/@backstage/config');
+  const pool = computePgPluginConfig(new PgConfigReader(production.backend.database), 'catalog', 'backstage_plugin_');
+  assert.deepEqual(pool.knexConfig.pool, {min:0,max:5});
   const {DefaultCatalogRulesEnforcer} = require('../backstage/node_modules/@backstage/plugin-catalog-backend/dist/ingestion/CatalogRules.cjs.js');
   const {ConfigReader: RulesConfigReader} = require('../backstage/node_modules/@backstage/config');
   const rules = DefaultCatalogRulesEnforcer.fromConfig(new RulesConfigReader(JSON.parse(

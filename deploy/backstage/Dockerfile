@@ -1,4 +1,4 @@
-# Context: backstage/. Compile production native dependencies separately so the
+# Context: the VPS application checkout root. Compile native dependencies so the
 # serving image needs neither a compiler nor a global Yarn/Corepack setup.
 FROM node:24-trixie-slim AS dependencies
 USER root

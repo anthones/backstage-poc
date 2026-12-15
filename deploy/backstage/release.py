@@ -37,8 +37,8 @@ def settings(values):
         'backend': {'baseUrl': origin, 'listen': {'host': '0.0.0.0', 'port': 7007},
                     'cors': {'origin': origin, 'credentials': True},
                     'database': {'client': 'pg', 'connection': {'host': 'postgres', 'port': 5432,
-                                 'user': 'backstage', 'password': '${BACKSTAGE_DB_PASSWORD}',
-                                 'max': 5}}},
+                                 'user': 'backstage', 'password': '${BACKSTAGE_DB_PASSWORD}'},
+                                 'knexConfig': {'pool': {'min': 0, 'max': 5}}}},
         'auth': {'environment': 'production', 'session': {'secret': '${AUTH_SESSION_SECRET}'},
                  'providers': {'oidc': {'production': {
                      'metadataUrl': 'http://keycloak:8080/sso/realms/backstage/.well-known/openid-configuration',
@@ -73,6 +73,14 @@ def verify(path):
     if set(manifest['files']) != {'compose.yaml', 'app-config.runtime.yaml', 'postgres-init.sh', 'stunnel.conf'}:
         raise ValueError('Incomplete release manifest')
     compose = json.loads((path / 'compose.yaml').read_text())
+    for service, name, target in (
+        ('postgres', 'postgres-init.sh', '/docker-entrypoint-initdb.d/10-roles.sh'),
+        ('ldap-relay', 'stunnel.conf', '/etc/stunnel/stunnel.conf'),
+    ):
+        source = next(volume.split(':')[0] for volume in compose['services'][service]['volumes']
+                      if volume.split(':')[1] == target)
+        if (path / source).read_bytes() != (path / name).read_bytes():
+            raise ValueError('Bound configuration differs from release snapshot: ' + name)
     for service in ('backstage', 'keycloak', 'ldap-relay', 'postgres'):
         image = manifest['images'][service]
         if compose['services'][service]['image'] != image:
@@ -82,12 +90,62 @@ def verify(path):
         '--env-file', str(ENV), '-f', str(path / 'compose.yaml'), 'config', '--quiet')
 
 
+def select_images(number, override, values):
+    current = STATE / 'current'
+    if current.exists() or current.is_symlink():
+        active = current.resolve(strict=True)
+        if active != release_path(active.name):
+            raise ValueError('Active release is outside the approved release directory')
+        verify(active)
+        images = json.loads((active / 'manifest.json').read_text())['images'].copy()
+        if override != 'current':
+            images['backstage'] = output('docker', 'image', 'inspect', '--format', '{{.Id}}',
+                                        override or 'local/backstage:' + number)
+        return images, active
+    if override == 'current':
+        raise ValueError('No active application image to reuse')
+    tags = {'backstage': override or 'local/backstage:' + number,
+            'postgres': 'postgres:17-trixie', 'keycloak': values['KEYCLOAK_IMAGE'],
+            'ldap-relay': 'local/backstage-ldap-relay:debian13'}
+    images = {service: output('docker', 'image', 'inspect', '--format', '{{.Id}}', tag)
+              for service, tag in tags.items()}
+    if images['keycloak'] != legacy()['keycloak_image']:
+        raise ValueError('Preserve the running Keycloak image version during this migration')
+    return images, None
+
+
+def relay_config(values):
+    host = values['LDAP_HOST']
+    if not re.fullmatch(r'[A-Za-z0-9.-]+', host):
+        raise ValueError('LDAP_HOST must be a DNS hostname without a port or scheme')
+    return ('foreground = yes\npid =\nclient = yes\nsslVersionMin = TLSv1.2\n'
+            '[ldap]\naccept = 0.0.0.0:1389\nconnect = ' + host + ':' + values['LDAP_PORT'] +
+            '\nsni = ' + host + '\nverifyChain = no\nverifyPeer = yes\nCAfile = /pins/server.pem\n')
+
+
+def keep_unchanged_mounts(compose, temporary, previous):
+    old = json.loads((previous / 'compose.yaml').read_text())
+    for service, name, target in (
+        ('postgres', 'postgres-init.sh', '/docker-entrypoint-initdb.d/10-roles.sh'),
+        ('ldap-relay', 'stunnel.conf', '/etc/stunnel/stunnel.conf'),
+    ):
+        if (temporary / name).read_bytes() != (previous / name).read_bytes():
+            continue
+        source, destination, mode = next(volume.split(':') for volume in old['services'][service]['volumes']
+                                          if volume.split(':')[1] == target)
+        source = str((previous / source).resolve())
+        compose['services'][service]['volumes'] = [
+            source + ':' + destination + ':' + mode if volume.split(':')[1] == target else volume
+            for volume in compose['services'][service]['volumes']
+        ]
+
+
 def main():
     require_root()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('stage', 'verify', 'activate'))
     parser.add_argument('number')
-    parser.add_argument('--image', help='Reuse an already-built local image for a config-only release')
+    parser.add_argument('--image', help='Use current to reuse the active application image, or give a built local image')
     args = parser.parse_args()
     path = release_path(args.number)
     if args.action == 'stage':
@@ -96,29 +154,19 @@ def main():
             raise ValueError('Release exists; choose the next number')
         source = SOURCE / 'deploy/backstage'
         compose = json.loads((source / 'compose.yaml').read_text())
-        images = {'backstage': args.image or 'local/backstage:' + args.number,
-                  'postgres': 'postgres:17-trixie', 'keycloak': values['KEYCLOAK_IMAGE'],
-                  'ldap-relay': 'local/backstage-ldap-relay:debian13'}
-        images = {service: output('docker', 'image', 'inspect', '--format', '{{.Id}}', tag)
-                  for service, tag in images.items()}
-        if images['keycloak'] != legacy()['keycloak_image']:
-            raise ValueError('Preserve the running Keycloak image version during this migration')
+        images, previous = select_images(args.number, args.image, values)
         for service, image in images.items():
             compose['services'][service]['image'] = image
         compose['services']['keycloak']['environment']['KC_HOSTNAME'] = values['BACKSTAGE_ORIGIN'] + '/sso'
         temporary = path.with_name('.' + path.name + '.staging')
         temporary.mkdir(mode=0o755)
         try:
-            (temporary / 'compose.yaml').write_text(json.dumps(compose, indent=2) + '\n')
             (temporary / 'app-config.runtime.yaml').write_text(json.dumps(settings(values), indent=2) + '\n')
             shutil.copyfile(source / 'postgres-init.sh', temporary / 'postgres-init.sh')
-            host = values['LDAP_HOST']
-            if not re.fullmatch(r'[A-Za-z0-9.-]+', host):
-                raise ValueError('LDAP_HOST must be a DNS hostname without a port or scheme')
-            (temporary / 'stunnel.conf').write_text(
-                'foreground = yes\npid =\nclient = yes\nsslVersionMin = TLSv1.2\n'
-                '[ldap]\naccept = 0.0.0.0:1389\nconnect = ' + host + ':' + values['LDAP_PORT'] +
-                '\nsni = ' + host + '\nverifyChain = no\nverifyPeer = yes\nCAfile = /pins/server.pem\n')
+            (temporary / 'stunnel.conf').write_text(relay_config(values))
+            if previous:
+                keep_unchanged_mounts(compose, temporary, previous)
+            (temporary / 'compose.yaml').write_text(json.dumps(compose, indent=2) + '\n')
             files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in temporary.iterdir()}
             (temporary / 'manifest.json').write_text(json.dumps({'release': args.number, 'images': images,
                                                                 'files': files}, indent=2) + '\n')

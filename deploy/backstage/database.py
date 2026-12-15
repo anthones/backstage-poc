@@ -1,6 +1,6 @@
 """Preserve Keycloak only; never copy the old Backstage catalog or remove volumes."""
 import argparse
-from common import STATE, legacy, output, private, require_root, run
+from common import STATE, legacy, output, private, read_env, require_root, run
 
 
 def main():
@@ -13,6 +13,10 @@ def main():
     if args.action == 'dump':
         if dump.exists():
             raise SystemExit('The migration dump already exists; do not silently replace it')
+        from release import settings, relay_config
+        values = read_env()
+        settings(values)
+        relay_config(values)
         for item in old['retired']:
             run('docker', 'stop', item['id'])
         private(dump, '')

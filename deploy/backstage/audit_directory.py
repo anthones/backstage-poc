@@ -1,5 +1,6 @@
 """Audit paged anonymous LDAP reads through the pinned relay before admission."""
 import base64
+import argparse
 import json
 import re
 import subprocess
@@ -24,9 +25,9 @@ def entries(text):
     return records
 
 
-def search(base, predicate, attributes):
+def search(base, predicate, attributes, endpoint='ldap://127.0.0.1:12389'):
     result = subprocess.run(['ldapsearch', '-LLL', '-o', 'ldif-wrap=no', '-x', '-H',
-                             'ldap://127.0.0.1:12389', '-E', '!pr=200/noprompt', '-s', 'sub',
+                             endpoint, '-E', '!pr=200/noprompt', '-s', 'sub',
                              '-b', base, predicate, *attributes], text=True, capture_output=True, timeout=240)
     if result.returncode:
         raise RuntimeError('Paged LDAP search failed; inspect relay/ACL/search limits before proceeding')
@@ -71,9 +72,13 @@ def validate(users, groups, values):
 
 def main():
     require_root()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--legacy', action='store_true', help='Use the existing 11389 relay for the pre-maintenance audit')
+    args = parser.parse_args()
     values = read_env()
-    users = search(values['LDAP_USER_BASE'], values['LDAP_USER_FILTER'], ['uid', 'entryUUID'])
-    groups = search(values['LDAP_GROUP_BASE'], values['LDAP_GROUP_FILTER'], ['cn', 'entryUUID'])
+    endpoint = 'ldap://127.0.0.1:11389' if args.legacy else 'ldap://127.0.0.1:12389'
+    users = search(values['LDAP_USER_BASE'], values['LDAP_USER_FILTER'], ['uid', 'entryUUID'], endpoint)
+    groups = search(values['LDAP_GROUP_BASE'], values['LDAP_GROUP_FILTER'], ['cn', 'entryUUID'], endpoint)
     print('Complete paged inventory:', json.dumps(validate(users, groups, values)))
     print('Compare these counts with NetOps expected counts; ACL-limited visibility cannot be inferred from success')
 

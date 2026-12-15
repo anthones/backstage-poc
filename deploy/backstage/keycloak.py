@@ -3,10 +3,39 @@ import argparse
 from copy import deepcopy
 from getpass import getpass
 import json
+import time
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 from common import STATE, private, read_env, require_root
+
+
+def headers(origin):
+    public = urlsplit(origin)
+    return {'Host': public.netloc, 'X-Forwarded-Host': public.netloc, 'X-Forwarded-Proto': 'https',
+            'X-Forwarded-Port': str(public.port or 443)}
+
+
+def wait_for_keycloak(origin):
+    opener = build_opener(ProxyHandler({}))
+    request = Request('http://127.0.0.1:8180/sso/realms/backstage/.well-known/openid-configuration',
+                      headers=headers(origin))
+    deadline = time.monotonic() + 180
+    print('Waiting for the restored Keycloak realm to be ready...', flush=True)
+    while True:
+        try:
+            with opener.open(request, timeout=5) as response:
+                if response.status == 200:
+                    return
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Keycloak did not become ready; inspect keycloak logs before retrying')
+        time.sleep(2)
+
+
+def sync_succeeded(result):
+    return isinstance(result, dict) and result.get('failed') == 0 and not result.get('ignored', False)
 
 
 class API:
@@ -20,18 +49,16 @@ class API:
         self.token = result['access_token']
 
     def request(self, method, path, data=None, form=False):
-        host = urlsplit(self.origin).netloc
-        headers = {'Host': host, 'X-Forwarded-Host': host, 'X-Forwarded-Proto': 'https',
-                   'X-Forwarded-Port': str(urlsplit(self.origin).port or 443)}
+        request_headers = headers(self.origin)
         if self.token:
-            headers['Authorization'] = 'Bearer ' + self.token
+            request_headers['Authorization'] = 'Bearer ' + self.token
         body = None
         if data is not None:
-            headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
+            request_headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
             body = (urlencode(data) if form else json.dumps(data)).encode()
         try:
             with self.opener.open(Request('http://127.0.0.1:8180/sso/' + path, body,
-                                          headers, method=method), timeout=180) as response:
+                                          request_headers, method=method), timeout=180) as response:
                 payload = response.read()
                 return json.loads(payload) if payload else None
         except HTTPError as error:
@@ -76,6 +103,7 @@ def main():
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     values = read_env()
+    wait_for_keycloak(values['BACKSTAGE_ORIGIN'])
     api = API(values['BACKSTAGE_ORIGIN'], input('Existing Keycloak master administrator: ').strip(),
               getpass('Keycloak administrator password: '))
     root = 'admin/realms/backstage'
@@ -117,10 +145,12 @@ def main():
             raise RuntimeError('Keycloak did not retain ' + key)
     result = api.request('POST', root + '/user-storage/' + quote(provider['id'], safe='') + '/sync?action=triggerFullSync')
     print('Directory synchronization:', json.dumps(result))
-    if not isinstance(result, dict) or 'failed' not in result or result['failed']:
+    if not sync_succeeded(result):
         raise RuntimeError('Initial LDAP sync did not pass; periodic synchronization remains disabled')
     updated['config']['fullSyncPeriod'] = ['3600']
     api.request('PUT', endpoint, updated)
+    if api.request('GET', endpoint)['config'].get('fullSyncPeriod') != ['3600']:
+        raise RuntimeError('Keycloak did not retain its hourly synchronization schedule')
     print('Preserved realm/client/provider; full sync scheduled hourly. No user privileges or client secrets replaced.')
 
 

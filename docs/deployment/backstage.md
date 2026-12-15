@@ -75,18 +75,32 @@ name. If either exists, inspect it; do not delete or initialize over it. The old
 wrappers are used only to identify the current deployment and capture the
 identity database. The new runtime never imports an old helper.
 
-Keep the old Compose files, wrappers and release mounts in place through
-preparation and migration: they are needed to identify the running containers.
-The tracked demo removal commands are deliberately in section 8, after cutover.
-Editing application source does not replace the running container image.
+After replacing the appendix files, remove obsolete application source before
+installing dependencies. Otherwise `tsc` still checks the old Home/demo modules
+and can fail on dependencies removed from the new package manifests:
+
+```bash
+git rm -r --ignore-unmatch -- packages/app/src/modules/demo \
+  packages/app/src/modules/delivery packages/app/src/modules/home \
+  packages/app/src/modules/corporateSignIn.tsx \
+  packages/backend/src/modules/ldapAdminPolicy.ts \
+  packages/app/public/activation-architecture.svg
+```
+
+If one of those files has uncommitted edits, review them before removal; do not
+force-delete unknown work. These are source files in the checkout, not mounted
+legacy runtime configs. Keep the old Compose files, wrappers and release mounts
+through preparation and migration: those are needed to identify/recover the
+running containers. Their removal is in section 8. Editing application source
+does not replace the running container image.
 
 ## 2. Capture identity and centralize all editable inputs
 
 After creating the appendix files, install the new wrapper from the VPS file:
 
 ```bash
-sudo install -m 0755 /home/debian/proj/backstage-poc/deploy/backstage/backstage-compose /usr/local/sbin/backstage-compose
-sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/prepare.py
+sudo install -m 0755 /home/debian/proj/backstage-poc/deploy/backstage/backstage-compose /usr/local/sbin/backstage-compose &&
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/prepare.py &&
 sudo nano /etc/backstage/secrets.env
 ```
 
@@ -123,6 +137,19 @@ are preserved, not replaced. `KEYCLOAK_IMAGE` selects the currently installed
 version; the release tool rejects a different image ID during this migration.
 This procedure does not upgrade Keycloak or require a new bootstrap account.
 
+Validate the edited settings and audit the approved directory scope through
+Kiwi's **existing** 11389 relay before starting the maintenance window:
+
+```bash
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/prepare.py --check &&
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/audit_directory.py --legacy
+```
+
+Compare the counts with NetOps and confirm the selected administrators are
+eligible. Correct errors before continuing. Preparation also rejects an occupied
+new Compose project/volume and checks the existing upstream ports and shared
+Keycloak/PostgreSQL network; a mismatch needs review, not guessed values.
+
 ## 3. Preserve Keycloak and build release 0001
 
 The following starts the maintenance window. It stops the captured demo
@@ -141,13 +168,15 @@ is covered below.
 
 Build in Linux with the checked-in Node/Yarn versions. The first installation
 updates the VPS lockfile to match the new dependency manifests; subsequent
-installs must pass `--immutable`. The helper obtains the pinned Yarn tool from
+installs must pass `--immutable`. The explicit build config also prevents an
+old ignored `app-config.local.yaml` from affecting the frontend bundle.
+The helper obtains the pinned Yarn tool from
 its official npm package and writes that tool into the VPS checkout. Application
 source is still entered manually; no file comes from this authoring repository:
 
 ```bash
-cd /home/debian/proj/backstage-poc
-sudo docker build -f deploy/backstage/Dockerfile.build -t local/backstage-build:node24 deploy/backstage
+cd /home/debian/proj/backstage-poc &&
+sudo docker build -f deploy/backstage/Dockerfile.build -t local/backstage-build:node24 deploy/backstage &&
 sudo docker run --rm --init --memory=2g --memory-swap=3g --cpus=2 \
   --user "$(id -u):$(id -g)" --env HOME=/tmp \
   --env NODE_OPTIONS=--max-old-space-size=1536 \
@@ -158,19 +187,24 @@ install -m 0644 /opt/backstage-yarn/node_modules/@yarnpkg/cli-dist/bin/yarn.js .
 node .yarn/releases/yarn-4.13.0.cjs install
 node .yarn/releases/yarn-4.13.0.cjs install --immutable
 node .yarn/releases/yarn-4.13.0.cjs tsc
-node .yarn/releases/yarn-4.13.0.cjs build:backend
-'
-sudo docker build -f deploy/backstage/Dockerfile -t local/backstage:0001 .
-sudo docker build -f deploy/backstage/Dockerfile.ldap-relay -t local/backstage-ldap-relay:debian13 deploy/backstage
-sudo docker pull postgres:17-trixie
+node .yarn/releases/yarn-4.13.0.cjs build:backend --config /workspace/app-config.yaml
+' &&
+sudo docker build -f deploy/backstage/Dockerfile -t local/backstage:0001 . &&
+sudo docker build -f deploy/backstage/Dockerfile.ldap-relay -t local/backstage-ldap-relay:debian13 deploy/backstage &&
+sudo docker pull postgres:17-trixie &&
 sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/release.py stage 0001
 ```
 
-Stop on a failed build. The compiler container is bounded; the Docker daemon's
+The chained block stops before staging if any build step fails. Correct the
+failure before retrying; it must not fall through to an older image tag. The
+compiler container is bounded; the Docker daemon's
 image builds have their own resource usage. Inspect `free -h`, `df -h` and
 `sudo docker stats --no-stream` throughout; the swap setting does not create
 swap. The approximately 4 GB shared VPS needs measured acceptance with Kiwi
-running. The configured budgets are starting limits, not a capacity guarantee.
+running. The configured budgets are starting limits, not a capacity guarantee. Each
+Backstage plugin pool is limited to five connections through
+`backend.database.knexConfig.pool`; this is not a connection-string option.
+[Database pool configuration](https://backstage.io/docs/backend-system/core-services/database/).
 
 Staging creates `/srv/backstage/releases/0001/` with the runtime config, Compose
 file, database initialization script, relay config and an integrity manifest.
@@ -181,8 +215,8 @@ Staging neither selects the release nor recreates a container.
 ## 4. Activate, restore the preserved identity database and audit LDAP
 
 ```bash
-sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/release.py activate 0001
-sudo /usr/local/sbin/backstage-compose up -d --no-build --pull never postgres ldap-relay
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/release.py activate 0001 &&
+sudo /usr/local/sbin/backstage-compose up -d --no-build --pull never postgres ldap-relay &&
 sudo /usr/local/sbin/backstage-compose ps
 ```
 
@@ -192,8 +226,8 @@ the final server after initialization. The new volume creates separate
 databases; neither application is the PostgreSQL superuser.
 
 ```bash
-sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/database.py restore
-ldapsearch -LLL -x -H ldap://127.0.0.1:12389 -s base -b '' namingContexts
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/database.py restore &&
+ldapsearch -LLL -x -H ldap://127.0.0.1:12389 -s base -b '' namingContexts &&
 sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/audit_directory.py
 ```
 
@@ -219,12 +253,13 @@ verification disable or `NODE_TLS_REJECT_UNAUTHORIZED=0`.
 ## 5. Start Keycloak and widen the preserved workforce provider
 
 ```bash
-sudo /usr/local/sbin/backstage-compose up -d --no-build --pull never keycloak
-sudo /usr/local/sbin/backstage-compose logs --tail=80 keycloak
+sudo /usr/local/sbin/backstage-compose up -d --no-build --pull never keycloak &&
+sudo /usr/local/sbin/backstage-compose logs --tail=80 keycloak &&
 sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/keycloak.py
 ```
 
-Wait for startup, then authenticate using the **existing master-realm
+The helper waits up to three minutes for the restored realm before prompting.
+Then authenticate using the **existing master-realm
 administrator**, not the LDAP root bind identity. Preview checks the existing
 realm/provider/client and exact redirect URL; it does not create replacements.
 Once the scope and directory audit are approved:
@@ -236,7 +271,8 @@ sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/keycloak.py --appl
 The updater preserves provider ID, federation links, mappers and client secrets,
 switches its private relay URL to this stack, widens the approved search scope
 and runs a full sync. Hourly full synchronization is enabled only after the
-initial result succeeds. Failed sync leaves the periodic task disabled.
+initial result succeeds. A failed or ignored/skipped sync leaves the periodic
+task disabled; the helper verifies that the final hourly schedule was retained.
 Changed-only synchronization remains disabled until timestamp semantics are
 deliberately configured. A root-only pre-change settings record is retained.
 
@@ -250,10 +286,10 @@ addresses. Do not run old pilot configuration actions after this cutover.
 ## 6. Start Backstage and verify the complete path
 
 ```bash
-sudo /usr/local/sbin/backstage-compose up -d --no-build --pull never backstage
-sudo /usr/local/sbin/backstage-compose logs --tail=100 backstage
-sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/verify.py
-sudo /usr/local/sbin/kiwi-compose ps
+sudo /usr/local/sbin/backstage-compose up -d --no-build --pull never backstage &&
+sudo /usr/local/sbin/backstage-compose logs --tail=100 backstage &&
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/verify.py &&
+sudo /usr/local/sbin/kiwi-compose ps &&
 sudo ss -ltnp
 ```
 
@@ -273,7 +309,9 @@ to the portal's readership, independently of each employee's GitLab permissions.
 
 The verification command checks selected image IDs, config mount/command,
 strict HTTPS through Caddy and private OIDC discovery. Browser-facing issuer and
-authorization URLs stay HTTPS; token/user-info/JWKS requests use the private
+authorization URLs stay HTTPS. The check waits for transient startup/502 errors
+for up to two minutes per HTTPS route, while TLS trust failures and access-denied
+responses fail immediately. Token/user-info/JWKS requests use the private
 Keycloak service URL. Caddy continues sending `/sso` unchanged to
 `127.0.0.1:8180` and Backstage to `127.0.0.1:7007`. Its Kiwi block, certificate
 store and access restrictions stay intact. If your current routes differ,
@@ -353,11 +391,11 @@ to review the actual people and nested groups before adding that UUID to the
 central administrator list. Its display CN alone is not an authorization key.
 
 ```bash
-sudo nano /etc/backstage/secrets.env
-sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/audit_directory.py
-sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/release.py stage 0002 --image local/backstage:0001
-sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/release.py activate 0002
-sudo /usr/local/sbin/backstage-compose up -d --no-deps --no-build --pull never --force-recreate backstage
+sudo nano /etc/backstage/secrets.env &&
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/audit_directory.py &&
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/release.py stage 0002 --image current &&
+sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/release.py activate 0002 &&
+sudo /usr/local/sbin/backstage-compose up -d --no-deps --no-build --pull never --force-recreate backstage &&
 sudo python3 /home/debian/proj/backstage-poc/deploy/backstage/verify.py
 ```
 
@@ -416,11 +454,7 @@ that you might register later:
 git rm -r --ignore-unmatch -- services frontend integrations catalog compose.yaml requirements.txt deploy/vps \
   examples catalog-info.yaml \
   app-config.production.yaml app-config.scm.example.yaml \
-  packages/backend/Dockerfile \
-  packages/app/src/modules/demo packages/app/src/modules/delivery \
-  packages/app/src/modules/home packages/app/public/activation-architecture.svg \
-  packages/app/src/modules/corporateSignIn.tsx \
-  packages/backend/src/modules/ldapAdminPolicy.ts
+  packages/backend/Dockerfile
 ```
 
 If Git refuses because a demo file has local edits, review those edits before
@@ -440,9 +474,23 @@ checkouts. There is no host-wide prune or wildcard deletion in this procedure.
 
 For a source change, edit on the VPS, install/test/build with the same Linux
 helper, then build `local/backstage:0003` (or the next unused number). Stage,
-verify and activate that same number. Deploy using the wrapper's `up -d
---no-build --pull never`; it reads the physical selected release directory,
+verify and activate that same number. Recreate the application with `backstage-compose up -d --no-deps --no-build
+--pull never backstage`; the wrapper reads the physical selected release directory,
 not the checkout's current Compose file or an exported shell variable.
+
+Follow-up releases inherit the active PostgreSQL, Keycloak and relay image
+IDs, rather than resolving their tags again. A config-only release uses
+`--image current` for Backstage too. Unchanged PostgreSQL/relay bind sources are
+retained, so advancing the release directory does not restart those services.
+The migration inventory is needed for the first cutover and its recovery/cleanup,
+but not for ordinary releases afterwards. Infrastructure image upgrades are a
+separate reviewed change.
+
+Changing a relay config or another infrastructure setting needs deployment of
+the affected service as well; recreating Backstage alone does not apply it.
+Verification checks every declared host bind against the running containers and
+the snapshotted config, so an unapplied service change fails the check. Keep
+accepted production release folders while any service still mounts their files.
 
 The release manifest pins images and checks file hashes. Editing a staged file
 causes verification failure; stage a new release instead. Record the selected
@@ -450,6 +498,8 @@ number and exact images. A Git commit can be recorded as optional source
 metadata, but is not a release naming prerequisite. Secret rotations remain in
 the central file; database-role password rotation also needs the matching SQL
 role update, not just an environment edit.
+The database initialization script runs only for a new volume; editing it does
+not migrate roles or schema in an existing database.
 
 For a compatible application/config rollback, verify and activate the previously
 accepted number, then recreate Backstage. Keep current database volumes. Image
@@ -1318,7 +1368,7 @@ nano /home/debian/proj/backstage-poc/deploy/backstage/Dockerfile
 
 <!-- source:deploy/backstage/Dockerfile -->
 ```dockerfile
-# Context: backstage/. Compile production native dependencies separately so the
+# Context: the VPS application checkout root. Compile native dependencies so the
 # serving image needs neither a compiler nor a global Yarn/Corepack setup.
 FROM node:24-trixie-slim AS dependencies
 USER root
@@ -1396,6 +1446,7 @@ nano /home/debian/proj/backstage-poc/deploy/backstage/audit_directory.py
 ```python
 """Audit paged anonymous LDAP reads through the pinned relay before admission."""
 import base64
+import argparse
 import json
 import re
 import subprocess
@@ -1420,9 +1471,9 @@ def entries(text):
     return records
 
 
-def search(base, predicate, attributes):
+def search(base, predicate, attributes, endpoint='ldap://127.0.0.1:12389'):
     result = subprocess.run(['ldapsearch', '-LLL', '-o', 'ldif-wrap=no', '-x', '-H',
-                             'ldap://127.0.0.1:12389', '-E', '!pr=200/noprompt', '-s', 'sub',
+                             endpoint, '-E', '!pr=200/noprompt', '-s', 'sub',
                              '-b', base, predicate, *attributes], text=True, capture_output=True, timeout=240)
     if result.returncode:
         raise RuntimeError('Paged LDAP search failed; inspect relay/ACL/search limits before proceeding')
@@ -1467,9 +1518,13 @@ def validate(users, groups, values):
 
 def main():
     require_root()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--legacy', action='store_true', help='Use the existing 11389 relay for the pre-maintenance audit')
+    args = parser.parse_args()
     values = read_env()
-    users = search(values['LDAP_USER_BASE'], values['LDAP_USER_FILTER'], ['uid', 'entryUUID'])
-    groups = search(values['LDAP_GROUP_BASE'], values['LDAP_GROUP_FILTER'], ['cn', 'entryUUID'])
+    endpoint = 'ldap://127.0.0.1:11389' if args.legacy else 'ldap://127.0.0.1:12389'
+    users = search(values['LDAP_USER_BASE'], values['LDAP_USER_FILTER'], ['uid', 'entryUUID'], endpoint)
+    groups = search(values['LDAP_GROUP_BASE'], values['LDAP_GROUP_FILTER'], ['cn', 'entryUUID'], endpoint)
     print('Complete paged inventory:', json.dumps(validate(users, groups, values)))
     print('Compare these counts with NetOps expected counts; ACL-limited visibility cannot be inferred from success')
 
@@ -1603,6 +1658,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import tempfile
 from urllib.parse import urlsplit
 
 SOURCE = Path('/home/debian/proj/backstage-poc')
@@ -1627,10 +1683,13 @@ def require_root():
 def private(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w') as handle:
-        handle.write(value)
-    path.chmod(0o600)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name + '.')
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(value)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def read_env():
@@ -1645,6 +1704,15 @@ def read_env():
         result[key] = parts[0] if parts else ''
     if any('REPLACE_' in value for value in result.values()):
         raise ValueError('Fill all REPLACE_ values in /etc/backstage/secrets.env first')
+    required = ('BACKSTAGE_ORIGIN', 'GITLAB_ORIGIN', 'JIRA_ORIGIN', 'GITLAB_TOKEN',
+                'LDAP_HOST', 'LDAP_PORT', 'LDAP_USER_BASE', 'LDAP_GROUP_BASE',
+                'LDAP_USER_FILTER', 'LDAP_GROUP_FILTER', 'ADMIN_UIDS', 'KEYCLOAK_IMAGE',
+                'POSTGRES_ADMIN_PASSWORD', 'BACKSTAGE_DB_PASSWORD', 'KEYCLOAK_DB_PASSWORD',
+                'AUTH_OIDC_CLIENT_ID', 'AUTH_OIDC_CLIENT_SECRET', 'AUTH_SESSION_SECRET')
+    for key in required:
+        if not result.get(key, '').strip():
+            raise ValueError('Fill the required central setting: ' + key)
+    result.setdefault('ADMIN_GROUP_UUIDS', '')
     for key in ('BACKSTAGE_ORIGIN', 'GITLAB_ORIGIN', 'JIRA_ORIGIN'):
         value = urlsplit(result[key])
         if (value.scheme != 'https' or not value.hostname or value.username or value.password
@@ -1841,7 +1909,7 @@ nano /home/debian/proj/backstage-poc/deploy/backstage/database.py
 ```python
 """Preserve Keycloak only; never copy the old Backstage catalog or remove volumes."""
 import argparse
-from common import STATE, legacy, output, private, require_root, run
+from common import STATE, legacy, output, private, read_env, require_root, run
 
 
 def main():
@@ -1854,6 +1922,10 @@ def main():
     if args.action == 'dump':
         if dump.exists():
             raise SystemExit('The migration dump already exists; do not silently replace it')
+        from release import settings, relay_config
+        values = read_env()
+        settings(values)
+        relay_config(values)
         for item in old['retired']:
             run('docker', 'stop', item['id'])
         private(dump, '')
@@ -1903,10 +1975,39 @@ import argparse
 from copy import deepcopy
 from getpass import getpass
 import json
+import time
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 from common import STATE, private, read_env, require_root
+
+
+def headers(origin):
+    public = urlsplit(origin)
+    return {'Host': public.netloc, 'X-Forwarded-Host': public.netloc, 'X-Forwarded-Proto': 'https',
+            'X-Forwarded-Port': str(public.port or 443)}
+
+
+def wait_for_keycloak(origin):
+    opener = build_opener(ProxyHandler({}))
+    request = Request('http://127.0.0.1:8180/sso/realms/backstage/.well-known/openid-configuration',
+                      headers=headers(origin))
+    deadline = time.monotonic() + 180
+    print('Waiting for the restored Keycloak realm to be ready...', flush=True)
+    while True:
+        try:
+            with opener.open(request, timeout=5) as response:
+                if response.status == 200:
+                    return
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Keycloak did not become ready; inspect keycloak logs before retrying')
+        time.sleep(2)
+
+
+def sync_succeeded(result):
+    return isinstance(result, dict) and result.get('failed') == 0 and not result.get('ignored', False)
 
 
 class API:
@@ -1920,18 +2021,16 @@ class API:
         self.token = result['access_token']
 
     def request(self, method, path, data=None, form=False):
-        host = urlsplit(self.origin).netloc
-        headers = {'Host': host, 'X-Forwarded-Host': host, 'X-Forwarded-Proto': 'https',
-                   'X-Forwarded-Port': str(urlsplit(self.origin).port or 443)}
+        request_headers = headers(self.origin)
         if self.token:
-            headers['Authorization'] = 'Bearer ' + self.token
+            request_headers['Authorization'] = 'Bearer ' + self.token
         body = None
         if data is not None:
-            headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
+            request_headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
             body = (urlencode(data) if form else json.dumps(data)).encode()
         try:
             with self.opener.open(Request('http://127.0.0.1:8180/sso/' + path, body,
-                                          headers, method=method), timeout=180) as response:
+                                          request_headers, method=method), timeout=180) as response:
                 payload = response.read()
                 return json.loads(payload) if payload else None
         except HTTPError as error:
@@ -1976,6 +2075,7 @@ def main():
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     values = read_env()
+    wait_for_keycloak(values['BACKSTAGE_ORIGIN'])
     api = API(values['BACKSTAGE_ORIGIN'], input('Existing Keycloak master administrator: ').strip(),
               getpass('Keycloak administrator password: '))
     root = 'admin/realms/backstage'
@@ -2017,10 +2117,12 @@ def main():
             raise RuntimeError('Keycloak did not retain ' + key)
     result = api.request('POST', root + '/user-storage/' + quote(provider['id'], safe='') + '/sync?action=triggerFullSync')
     print('Directory synchronization:', json.dumps(result))
-    if not isinstance(result, dict) or 'failed' not in result or result['failed']:
+    if not sync_succeeded(result):
         raise RuntimeError('Initial LDAP sync did not pass; periodic synchronization remains disabled')
     updated['config']['fullSyncPeriod'] = ['3600']
     api.request('PUT', endpoint, updated)
+    if api.request('GET', endpoint)['config'].get('fullSyncPeriod') != ['3600']:
+        raise RuntimeError('Keycloak did not retain its hourly synchronization schedule')
     print('Preserved realm/client/provider; full sync scheduled hourly. No user privileges or client secrets replaced.')
 
 
@@ -2057,11 +2159,12 @@ nano /home/debian/proj/backstage-poc/deploy/backstage/prepare.py
 ```python
 """Capture the running deployment locally; create the single settings file."""
 import json
+import argparse
 from pathlib import Path
 import re
 import secrets
 import shutil
-from common import CONFIG, ENV, STATE, container, environment, output, private, require_root
+from common import CONFIG, ENV, STATE, container, environment, output, private, read_env, require_root
 
 
 def mount(item, target):
@@ -2073,20 +2176,39 @@ def mount(item, target):
 
 def main():
     require_root()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='Validate the edited central settings without changing services')
+    args = parser.parse_args()
+    if args.check:
+        from release import settings, relay_config
+        values = read_env()
+        settings(values)
+        relay_config(values)
+        print('Central settings validated; no containers or database changed')
+        return
     if ENV.exists() or (STATE / 'migration/legacy.json').exists():
         raise SystemExit('Preparation already exists; review it instead of replacing credentials/state')
+    if output('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=backstage'):
+        raise ValueError('The new backstage Compose project is already in use; inspect it before migration')
+    if 'backstage-postgres-data' in output('docker', 'volume', 'ls', '--quiet').splitlines():
+        raise ValueError('The new PostgreSQL volume already exists; do not initialize over existing data')
     app = container('/usr/local/sbin/acme-compose', 'backstage')
     database = container('/usr/local/sbin/acme-compose', 'postgres')
     identity = container('/usr/local/sbin/identity-compose', 'keycloak')
     relay = container('/usr/local/sbin/identity-compose', 'ldap-relay')
     app_env, db_env, identity_env = map(environment, (app, database, identity))
+    for item, port, expected in ((app, '7007/tcp', '7007'), (identity, '8080/tcp', '8180')):
+        bindings = item['NetworkSettings']['Ports'].get(port) or []
+        if not any(binding['HostPort'] == expected for binding in bindings):
+            raise ValueError('Existing upstream port differs from the Caddy-preserving cutover: ' + expected)
     jdbc = identity_env.get('KC_DB_URL', '')
     match = re.fullmatch(r'jdbc:postgresql://([^/:]+):5432/([A-Za-z0-9_]+)', jdbc)
     if not match or identity_env.get('KC_HTTP_RELATIVE_PATH') != '/sso':
         raise ValueError('Review the existing Keycloak database URL or /sso path before cutover')
     networks = database['NetworkSettings']['Networks']
+    shared = set(networks) & set(identity['NetworkSettings']['Networks'])
     if not any(match[1] in ([database['Name'].lstrip('/')] + (network.get('Aliases') or []))
-               for network in networks.values()):
+               for name, network in networks.items() if name in shared):
         raise ValueError('Existing Keycloak is not using the selected legacy PostgreSQL container')
     version = output('docker', 'exec', database['Id'], 'postgres', '--version')
     if not re.match(r'postgres \(PostgreSQL\) 17\.', version):
@@ -2132,9 +2254,8 @@ def main():
     ]
     inventory['retired'].append({'id': identity['Id'], 'image': identity['Image'],
                                  'name': identity['Name'].lstrip('/'), 'service': 'keycloak'})
-    private(STATE / 'migration/legacy.json', json.dumps(inventory, indent=2) + '\n')
     values = {
-        'BACKSTAGE_ORIGIN': app_env.get('BACKSTAGE_ORIGIN', 'https://REPLACE_BACKSTAGE_HOST'),
+        'BACKSTAGE_ORIGIN': app_env.get('BACKSTAGE_ORIGIN') or 'https://REPLACE_BACKSTAGE_HOST',
         'GITLAB_ORIGIN': 'https://REPLACE_GITLAB_HOST',
         'GITLAB_TOKEN': 'REPLACE_GITLAB_READ_TOKEN',
         'JIRA_ORIGIN': 'https://REPLACE_JIRA_HOST',
@@ -2145,14 +2266,15 @@ def main():
         'ADMIN_UIDS': 'REPLACE_FIRST_PERSONAL_ADMIN_UID', 'ADMIN_GROUP_UUIDS': '',
         'POSTGRES_ADMIN_PASSWORD': secrets.token_hex(32),
         'BACKSTAGE_DB_PASSWORD': secrets.token_hex(32), 'KEYCLOAK_DB_PASSWORD': secrets.token_hex(32),
-        'AUTH_OIDC_CLIENT_ID': app_env.get('AUTH_OIDC_CLIENT_ID', 'REPLACE_EXISTING_CLIENT_ID'),
-        'AUTH_OIDC_CLIENT_SECRET': app_env.get('AUTH_OIDC_CLIENT_SECRET', 'REPLACE_EXISTING_CLIENT_SECRET'),
-        'AUTH_SESSION_SECRET': app_env.get('AUTH_SESSION_SECRET', 'REPLACE_EXISTING_SESSION_SECRET'),
+        'AUTH_OIDC_CLIENT_ID': app_env.get('AUTH_OIDC_CLIENT_ID') or 'REPLACE_EXISTING_CLIENT_ID',
+        'AUTH_OIDC_CLIENT_SECRET': app_env.get('AUTH_OIDC_CLIENT_SECRET') or 'REPLACE_EXISTING_CLIENT_SECRET',
+        'AUTH_SESSION_SECRET': app_env.get('AUTH_SESSION_SECRET') or 'REPLACE_EXISTING_SESSION_SECRET',
         'KEYCLOAK_IMAGE': identity['Config']['Image'],
     }
     # Single-quoted dotenv values prevent dollar interpolation by Compose.
     if any("'" in value or '\n' in value or '\r' in value for value in values.values()):
         raise ValueError('Review unsupported quoting in existing configuration before continuing')
+    private(STATE / 'migration/legacy.json', json.dumps(inventory, indent=2) + '\n')
     private(ENV, ''.join(key + "='" + value + "'\n" for key, value in values.items()))
     print('Prepared /etc/backstage/secrets.env and private local migration records')
     print('Edit the REPLACE_ fields and review the LDAP admission scope; no containers changed')
@@ -2209,8 +2331,8 @@ def settings(values):
         'backend': {'baseUrl': origin, 'listen': {'host': '0.0.0.0', 'port': 7007},
                     'cors': {'origin': origin, 'credentials': True},
                     'database': {'client': 'pg', 'connection': {'host': 'postgres', 'port': 5432,
-                                 'user': 'backstage', 'password': '${BACKSTAGE_DB_PASSWORD}',
-                                 'max': 5}}},
+                                 'user': 'backstage', 'password': '${BACKSTAGE_DB_PASSWORD}'},
+                                 'knexConfig': {'pool': {'min': 0, 'max': 5}}}},
         'auth': {'environment': 'production', 'session': {'secret': '${AUTH_SESSION_SECRET}'},
                  'providers': {'oidc': {'production': {
                      'metadataUrl': 'http://keycloak:8080/sso/realms/backstage/.well-known/openid-configuration',
@@ -2245,6 +2367,14 @@ def verify(path):
     if set(manifest['files']) != {'compose.yaml', 'app-config.runtime.yaml', 'postgres-init.sh', 'stunnel.conf'}:
         raise ValueError('Incomplete release manifest')
     compose = json.loads((path / 'compose.yaml').read_text())
+    for service, name, target in (
+        ('postgres', 'postgres-init.sh', '/docker-entrypoint-initdb.d/10-roles.sh'),
+        ('ldap-relay', 'stunnel.conf', '/etc/stunnel/stunnel.conf'),
+    ):
+        source = next(volume.split(':')[0] for volume in compose['services'][service]['volumes']
+                      if volume.split(':')[1] == target)
+        if (path / source).read_bytes() != (path / name).read_bytes():
+            raise ValueError('Bound configuration differs from release snapshot: ' + name)
     for service in ('backstage', 'keycloak', 'ldap-relay', 'postgres'):
         image = manifest['images'][service]
         if compose['services'][service]['image'] != image:
@@ -2254,12 +2384,62 @@ def verify(path):
         '--env-file', str(ENV), '-f', str(path / 'compose.yaml'), 'config', '--quiet')
 
 
+def select_images(number, override, values):
+    current = STATE / 'current'
+    if current.exists() or current.is_symlink():
+        active = current.resolve(strict=True)
+        if active != release_path(active.name):
+            raise ValueError('Active release is outside the approved release directory')
+        verify(active)
+        images = json.loads((active / 'manifest.json').read_text())['images'].copy()
+        if override != 'current':
+            images['backstage'] = output('docker', 'image', 'inspect', '--format', '{{.Id}}',
+                                        override or 'local/backstage:' + number)
+        return images, active
+    if override == 'current':
+        raise ValueError('No active application image to reuse')
+    tags = {'backstage': override or 'local/backstage:' + number,
+            'postgres': 'postgres:17-trixie', 'keycloak': values['KEYCLOAK_IMAGE'],
+            'ldap-relay': 'local/backstage-ldap-relay:debian13'}
+    images = {service: output('docker', 'image', 'inspect', '--format', '{{.Id}}', tag)
+              for service, tag in tags.items()}
+    if images['keycloak'] != legacy()['keycloak_image']:
+        raise ValueError('Preserve the running Keycloak image version during this migration')
+    return images, None
+
+
+def relay_config(values):
+    host = values['LDAP_HOST']
+    if not re.fullmatch(r'[A-Za-z0-9.-]+', host):
+        raise ValueError('LDAP_HOST must be a DNS hostname without a port or scheme')
+    return ('foreground = yes\npid =\nclient = yes\nsslVersionMin = TLSv1.2\n'
+            '[ldap]\naccept = 0.0.0.0:1389\nconnect = ' + host + ':' + values['LDAP_PORT'] +
+            '\nsni = ' + host + '\nverifyChain = no\nverifyPeer = yes\nCAfile = /pins/server.pem\n')
+
+
+def keep_unchanged_mounts(compose, temporary, previous):
+    old = json.loads((previous / 'compose.yaml').read_text())
+    for service, name, target in (
+        ('postgres', 'postgres-init.sh', '/docker-entrypoint-initdb.d/10-roles.sh'),
+        ('ldap-relay', 'stunnel.conf', '/etc/stunnel/stunnel.conf'),
+    ):
+        if (temporary / name).read_bytes() != (previous / name).read_bytes():
+            continue
+        source, destination, mode = next(volume.split(':') for volume in old['services'][service]['volumes']
+                                          if volume.split(':')[1] == target)
+        source = str((previous / source).resolve())
+        compose['services'][service]['volumes'] = [
+            source + ':' + destination + ':' + mode if volume.split(':')[1] == target else volume
+            for volume in compose['services'][service]['volumes']
+        ]
+
+
 def main():
     require_root()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('stage', 'verify', 'activate'))
     parser.add_argument('number')
-    parser.add_argument('--image', help='Reuse an already-built local image for a config-only release')
+    parser.add_argument('--image', help='Use current to reuse the active application image, or give a built local image')
     args = parser.parse_args()
     path = release_path(args.number)
     if args.action == 'stage':
@@ -2268,29 +2448,19 @@ def main():
             raise ValueError('Release exists; choose the next number')
         source = SOURCE / 'deploy/backstage'
         compose = json.loads((source / 'compose.yaml').read_text())
-        images = {'backstage': args.image or 'local/backstage:' + args.number,
-                  'postgres': 'postgres:17-trixie', 'keycloak': values['KEYCLOAK_IMAGE'],
-                  'ldap-relay': 'local/backstage-ldap-relay:debian13'}
-        images = {service: output('docker', 'image', 'inspect', '--format', '{{.Id}}', tag)
-                  for service, tag in images.items()}
-        if images['keycloak'] != legacy()['keycloak_image']:
-            raise ValueError('Preserve the running Keycloak image version during this migration')
+        images, previous = select_images(args.number, args.image, values)
         for service, image in images.items():
             compose['services'][service]['image'] = image
         compose['services']['keycloak']['environment']['KC_HOSTNAME'] = values['BACKSTAGE_ORIGIN'] + '/sso'
         temporary = path.with_name('.' + path.name + '.staging')
         temporary.mkdir(mode=0o755)
         try:
-            (temporary / 'compose.yaml').write_text(json.dumps(compose, indent=2) + '\n')
             (temporary / 'app-config.runtime.yaml').write_text(json.dumps(settings(values), indent=2) + '\n')
             shutil.copyfile(source / 'postgres-init.sh', temporary / 'postgres-init.sh')
-            host = values['LDAP_HOST']
-            if not re.fullmatch(r'[A-Za-z0-9.-]+', host):
-                raise ValueError('LDAP_HOST must be a DNS hostname without a port or scheme')
-            (temporary / 'stunnel.conf').write_text(
-                'foreground = yes\npid =\nclient = yes\nsslVersionMin = TLSv1.2\n'
-                '[ldap]\naccept = 0.0.0.0:1389\nconnect = ' + host + ':' + values['LDAP_PORT'] +
-                '\nsni = ' + host + '\nverifyChain = no\nverifyPeer = yes\nCAfile = /pins/server.pem\n')
+            (temporary / 'stunnel.conf').write_text(relay_config(values))
+            if previous:
+                keep_unchanged_mounts(compose, temporary, previous)
+            (temporary / 'compose.yaml').write_text(json.dumps(compose, indent=2) + '\n')
             files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in temporary.iterdir()}
             (temporary / 'manifest.json').write_text(json.dumps({'release': args.number, 'images': images,
                                                                 'files': files}, indent=2) + '\n')
@@ -2327,9 +2497,31 @@ nano /home/debian/proj/backstage-poc/deploy/backstage/verify.py
 ```python
 """Verify local release selection, HTTPS and private OIDC discovery; print no secrets."""
 import json
+from pathlib import Path
+import subprocess
+import time
 from urllib.parse import urlsplit
 from common import CONFIG, STATE, output, read_env, require_root
 from release import verify
+
+
+def wait_for_https(origin, resource):
+    public = urlsplit(origin)
+    command = ['curl', '-q', '--noproxy', '*', '--silent', '--show-error', '--max-time', '10',
+               '--cacert', str(CONFIG / 'certs/caddy-root.crt'), '--connect-to',
+               f'{public.hostname}:{public.port or 443}:127.0.0.1:443',
+               '--output', '/dev/null', '--write-out', '%{http_code}', origin + resource]
+    deadline = time.monotonic() + 120
+    while True:
+        result = subprocess.run(command, text=True, capture_output=True)
+        status = result.stdout.strip()
+        if result.returncode == 0 and status == '200':
+            return
+        transient = result.returncode in (7, 28, 52, 56) or (
+            result.returncode == 0 and status in ('408', '429', '500', '502', '503', '504'))
+        if not transient or time.monotonic() >= deadline:
+            raise ValueError('HTTPS check failed for ' + resource + ': HTTP ' + status + ' ' + result.stderr.strip())
+        time.sleep(2)
 
 
 def main():
@@ -2338,6 +2530,7 @@ def main():
     path = (STATE / 'current').resolve(strict=True)
     verify(path)
     manifest = json.loads((path / 'manifest.json').read_text())
+    compose = json.loads((path / 'compose.yaml').read_text())
     for service in ('backstage', 'keycloak', 'ldap-relay', 'postgres'):
         identity = output('/usr/local/sbin/backstage-compose', 'ps', '-q', service)
         item = json.loads(output('docker', 'inspect', identity))[0]
@@ -2345,6 +2538,14 @@ def main():
             raise ValueError('Service is not running its selected release image: ' + service)
         if item['State'].get('OOMKilled'):
             raise ValueError('Service was OOM-killed: ' + service)
+        for volume in compose['services'][service].get('volumes', []):
+            source, target, *_ = volume.split(':')
+            if not source.startswith(('/', './')):
+                continue  # Named PostgreSQL data volume, not a host bind.
+            expected = str((path / source).resolve())
+            actual = next((m for m in item['Mounts'] if m['Destination'] == target), None)
+            if actual is None or actual['Source'] != expected:
+                raise ValueError('Service mount does not match its selected release: ' + service + ' ' + target)
         if service == 'backstage':
             if item['Config']['Cmd'][-2:] != ['--config', '/etc/backstage/app-config.runtime.yaml']:
                 raise ValueError('Backstage is not loading its runtime configuration')
@@ -2352,14 +2553,9 @@ def main():
             if mount['Source'] != str(path / 'app-config.runtime.yaml'):
                 raise ValueError('Backstage runtime mount does not match the active release')
     origin = values['BACKSTAGE_ORIGIN']
-    public = urlsplit(origin)
+    print('Waiting for HTTPS startup through Caddy...', flush=True)
     for resource in ('/', '/sso/realms/backstage/.well-known/openid-configuration'):
-        status = output('curl', '-q', '--noproxy', '*', '--silent', '--show-error', '--max-time', '30',
-                        '--cacert', str(CONFIG / 'certs/caddy-root.crt'), '--connect-to',
-                        f'{public.hostname}:{public.port or 443}:127.0.0.1:443',
-                        '--output', '/dev/null', '--write-out', '%{http_code}', origin + resource)
-        if status != '200':
-            raise ValueError('Unexpected HTTPS status for ' + resource + ': ' + status)
+        wait_for_https(origin, resource)
     metadata = json.loads(output('/usr/local/sbin/backstage-compose', 'exec', '-T', 'backstage', 'node', '-e', '''
 fetch('http://keycloak:8080/sso/realms/backstage/.well-known/openid-configuration')
   .then(async r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); console.log(JSON.stringify(await r.json())); })
